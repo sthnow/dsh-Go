@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Default launcher background: deep indigo diagonal gradient kept distinct from optional themes. -->
+<!-- Ice porcelain behind the folded D. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
@@ -10,12 +10,12 @@
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="linear"
-                android:startX="7.57"
-                android:startY="-5.87"
-                android:endX="100.43"
-                android:endY="113.87">
-                <item android:offset="0" android:color="#FF1A2F6F" />
-                <item android:offset="1" android:color="#FF4F3D99" />
+                android:startX="34.91"
+                android:startY="10.63"
+                android:endX="73.09"
+                android:endY="97.37">
+                <item android:offset="0" android:color="#FFFCFEFF" />
+                <item android:offset="1" android:color="#FFEBF2FF" />
             </gradient>
         </aapt:attr>
     </path>

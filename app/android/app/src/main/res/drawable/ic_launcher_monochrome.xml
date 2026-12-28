@@ -1,14 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Themed-icon (Android 13+) layer: a single white speech bubble and right arrow silhouette. -->
+<!-- A single folded D for Android themed icons. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M31.5,14.5H76.5C83.3,14.5 87.5,21.2 87.5,29.5V54.5C87.5,64.5 81.5,73 71.25,73H45.75L20.5,86.5L28.25,64.5H31.5C21.3,64.5 13.5,57 13.5,47.5V31.5C13.5,21.8 21.3,14.5 31.5,14.5Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M31.5,40.5H61.25V30L81.5,44L61.25,58V47.5H31.5C29.55,47.5 28,45.95 28,44C28,42.05 29.55,40.5 31.5,40.5Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M35.6976,38.0592 C35.6976,35.1072 37.4688,33.336 40.4208,33.336 L54.5904,33.336 C66.9888,33.336 75.2544,41.6016 75.2544,53.4096 C75.2544,65.2176 66.3984,74.0736 54.5904,74.0736 L40.4208,74.0736 C37.4688,74.0736 35.6976,72.3024 35.6976,69.3504 L35.6976,59.904 L57.5424,47.5056 C59.0184,46.679 59.904,47.9189 59.1955,49.2768 L51.9336,62.2656 L54.5904,62.2656 C59.904,62.2656 63.4464,58.428 63.4464,53.4096 C63.4464,48.096 59.904,44.5536 54.5904,44.5536 L48.6864,44.5536 L35.6976,51.9336 Z" />
 </vector>
