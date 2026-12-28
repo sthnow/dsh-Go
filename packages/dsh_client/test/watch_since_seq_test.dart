@@ -162,6 +162,19 @@ void main() {
     );
   });
 
+  test('a new conversation with no records is a valid baseline, including after rollback', () async {
+    await _reconnect(
+      options: const WatchOptions(resumeHistory: true, includeHostEvents: false),
+      next: historySnapshot(0, []),
+      check: (requests, first, second) {
+        final transcript = ChatTranscript()..apply(first)..apply(second);
+        expect(second.isResync, isFalse);
+        expect(transcript.events, isEmpty);
+        expect(transcript.cursor, 0);
+      },
+    );
+  });
+
   test('zero is not a seeded transcript', () async {
     final opened = await _open(cursor: 3, records: [historyFrame(1), historyFrame(2), historyFrame(3)], sinceSeq: 0);
     try {
