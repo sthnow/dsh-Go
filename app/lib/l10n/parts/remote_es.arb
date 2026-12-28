@@ -1,4 +1,7 @@
 {
+  "remoteCacheData": "Guardar datos remotos en el teléfono",
+  "remoteCacheDataHint": "Guarda la lista de sesiones, los mensajes recientes y las imágenes. Con un complemento compatible se sincronizan los cambios. Al desactivar se borran las copias locales.",
+  "searchKwRemoteCacheData": "caché sin conexión sincronización incremental imágenes",
   "remoteDshMode": "Gestión de instancia",
   "remoteManaged": "DSH gestionado",
   "remoteAttachOnly": "DSH existente",

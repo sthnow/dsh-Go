@@ -1,4 +1,7 @@
 {
+  "remoteCacheData": "本地保存远程数据",
+  "remoteCacheDataHint": "在手机上保存会话列表、近期消息和图片。配合支持的插件可增量同步。关闭会删除本地副本。",
+  "searchKwRemoteCacheData": "缓存 本地 离线 增量 同步 图片 流量 cache",
   "remoteDshMode": "实例管理",
   "remoteManaged": "托管 DSH",
   "remoteAttachOnly": "已有 DSH",

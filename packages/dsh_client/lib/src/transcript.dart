@@ -382,7 +382,8 @@ class ChatTranscript {
         projections = event.projections;
         _inbox = projections.inbox;
         cursor = event.cursor;
-        if (!event.isResync) hasMoreHistory = event.hasMore;
+        if (!event.isResync || _seeded) hasMoreHistory = event.hasMore || (_seeded && event.isResync && _log.firstKey()! > 1);
+        _seeded = false;
         _drafts.clear();
         _runningOverride = null;
         for (final e in event.events) {
@@ -487,6 +488,24 @@ class ChatTranscript {
     final end = (start + event.removedCount).clamp(start, list.length);
     list.replaceRange(start, end, event.inserted);
     _inbox = {..._inbox, event.target: list};
+  }
+
+  bool _seeded = false;
+
+  /// Seeds the log with a tail read back from a device cache, before the first
+  /// follow: no header or projections, and [hasMoreHistory] stays false until a
+  /// snapshot says otherwise. A snapshot that resumes at this cursor merges
+  /// into it instead of replacing it.
+  void seedTail(Iterable<SessionLogEvent> events) {
+    if (_log.isNotEmpty) return;
+    for (final event in events) {
+      _log[event.seq] = event;
+    }
+    if (_log.isEmpty) return;
+    cursor = _log.lastKey()!;
+    _seeded = true;
+    _recomputeTitle();
+    _logChanged();
   }
 
   /// Merges an older page from `DshClient.history(beforeSeq: oldestSeq)`.

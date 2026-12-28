@@ -35,6 +35,7 @@ class AppSettings {
     this.companionLightModel = 'deepseek-flash',
     this.companionPicked,
     this.companionTyped,
+    this.cacheRemoteData = true,
     this.loaded = false,
   });
 
@@ -90,6 +91,11 @@ class AppSettings {
   /// phone ([ProviderKeyVault]). Known at launch, before the engine runs, so
   /// the first-run gate can tell "has a model to talk to" without it.
   final Set<String> customProviderIds;
+
+  /// Keep a Host's session list, transcript tails and images on this phone so
+  /// the first frame is warm and a follow resumes instead of re-reading
+  /// everything ([RemoteDataCache]). Turning it off deletes what is stored.
+  final bool cacheRemoteData;
   final bool loaded;
 
   bool get hasApiKey => apiKey.trim().isNotEmpty;
@@ -130,6 +136,7 @@ class AppSettings {
     String? companionLightModel,
     CompanionMind? Function()? companionPicked,
     CompanionMind? companionTyped,
+    bool? cacheRemoteData,
     bool? loaded,
   }) => AppSettings(
     apiKey: apiKey ?? this.apiKey,
@@ -151,6 +158,7 @@ class AppSettings {
     companionLightModel: companionLightModel ?? this.companionLightModel,
     companionPicked: companionPicked == null ? this.companionPicked : companionPicked(),
     companionTyped: companionTyped ?? this.companionTyped,
+    cacheRemoteData: cacheRemoteData ?? this.cacheRemoteData,
     loaded: loaded ?? this.loaded,
   );
 }
@@ -179,6 +187,7 @@ class SettingsController extends Notifier<AppSettings> {
   static const _chatTextScaleKey = 'chat_text_scale';
   static const _foldTurnsKey = 'fold_completed_turns';
   static const _visualRepliesKey = 'visual_replies';
+  static const _cacheRemoteDataKey = 'cache_remote_data';
   static const _hiveAcrossKey = 'hive_across';
   static const _hiveSeenKey = 'hive_seen';
   static const _companionLightModelKey = 'companion_light_model';
@@ -274,6 +283,7 @@ class SettingsController extends Notifier<AppSettings> {
       hiveAcross: prefs?.getBool(_hiveAcrossKey) ?? true,
       hiveSeen: prefs?.getBool(_hiveSeenKey) ?? false,
       customProviderIds: creds.providerIds,
+      cacheRemoteData: prefs?.getBool(_cacheRemoteDataKey) ?? true,
       companionLightModel: prefs?.getString(_companionLightModelKey) ?? const AppSettings().companionLightModel,
       companionPicked: creds.picked,
       companionTyped: creds.typed,
@@ -452,6 +462,14 @@ class SettingsController extends Notifier<AppSettings> {
     state = state.copyWith(chatSuggestions: value);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_chatSuggestionsKey, value);
+  }
+
+  Future<void> setCacheRemoteData(bool value) async {
+    await _loaded;
+    if (!ref.mounted) return;
+    state = state.copyWith(cacheRemoteData: value);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_cacheRemoteDataKey, value);
   }
 
   Future<void> setAutoStartLocal(bool value) async {

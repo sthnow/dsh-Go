@@ -1,4 +1,7 @@
 {
+  "remoteCacheData": "Store remote data locally",
+  "remoteCacheDataHint": "Keep session lists, recent messages and images on this device. Compatible plugins can send changes only. Turning this off deletes local copies.",
+  "searchKwRemoteCacheData": "cache offline incremental sync images bandwidth",
   "remoteDshMode": "Instance management",
   "remoteManaged": "Managed DSH",
   "remoteAttachOnly": "Existing DSH",

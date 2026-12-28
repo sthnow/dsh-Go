@@ -1,0 +1,60 @@
+name: Remote cache APK
+on:
+  push:
+    branches: [remote-cache-233]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Test history resume and offline data
+        run: |
+          (cd packages/dsh_client && dart pub get --enforce-lockfile && dart test test/watch_since_seq_test.dart)
+          cd app
+          flutter pub get --enforce-lockfile
+          python3 tool/l10n_merge.py
+          flutter test test/remote/remote_data_cache_test.dart test/state/remote_offline_read_test.dart test/chat/offline_banner_test.dart
+      - name: Assemble bundled engine and side build
+        run: |
+          runtime/build-runtime.sh arm64-v8a
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          test -d "$ANDROID_NDK_HOME" || sdkmanager 'ndk;28.2.13676358'
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > app/android/local.properties
+          (cd app/android && gradle wrapper --gradle-version 9.3.1)
+          tooling/build-apk.sh --release -f arm64 --side --no-companion --no-star
+      - name: Verify package and certificate
+        run: |
+          cd app/build/app/outputs/flutter-apk
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          apk=app-arm64-release.apk
+          "$tools/aapt" dump badging "$apk" > badging.txt
+          grep -E '^package:|^native-code:|^application-label:' badging.txt
+          grep -F "dsh_app.test'" badging.txt
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee signing.txt
+          sha256sum "$apk" > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-cache-arm64
+          path: |
+            app/build/app/outputs/flutter-apk/app-arm64-release.apk
+            app/build/app/outputs/flutter-apk/*.txt
+            app/build/app/outputs/flutter-apk/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error

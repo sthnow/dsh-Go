@@ -1,4 +1,7 @@
 {
+  "remoteCacheData": "원격 데이터 로컬 저장",
+  "remoteCacheDataHint": "대화 목록, 최근 메시지와 이미지를 저장합니다. 호환 플러그인은 변경분만 동기화합니다. 끄면 로컬 사본을 삭제합니다.",
+  "searchKwRemoteCacheData": "캐시 오프라인 증분 동기화 이미지",
   "remoteDshMode": "인스턴스 관리",
   "remoteManaged": "관리형 DSH",
   "remoteAttachOnly": "기존 DSH",

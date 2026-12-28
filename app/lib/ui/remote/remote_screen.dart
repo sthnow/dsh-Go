@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/settings_state.dart';
 import '../../remote/relay/relay_backend.dart';
 import '../../runtime/local_footprint.dart';
 import '../../runtime/runtime_state.dart';
@@ -276,6 +277,13 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
                 onChanged: (value) => unawaited(ref.read(remoteAutoConnectProvider.notifier).set(value)),
               ),
             // Always here: settings search lands on it, signed in or not.
+            SettingsSwitchTile(
+              key: const ValueKey('remote-cache-data'),
+              spot: Spots.remoteCacheData,
+              subtitle: l10n.remoteCacheDataHint,
+              value: ref.watch(settingsProvider.select((settings) => settings.cacheRemoteData)),
+              onChanged: (value) => unawaited(ref.read(settingsProvider.notifier).setCacheRemoteData(value)),
+            ),
             SettingsSwitchTile(
               key: const ValueKey('remote-compact-history'),
               spot: Spots.remoteCompactHistory,

@@ -1,4 +1,7 @@
 {
+  "remoteCacheData": "リモートデータを端末に保存",
+  "remoteCacheDataHint": "会話一覧、最近のメッセージと画像を保存します。対応プラグインでは差分を同期します。オフにすると端末のコピーを削除します。",
+  "searchKwRemoteCacheData": "キャッシュ オフライン 差分 同期 画像",
   "remoteDshMode": "インスタンス管理",
   "remoteManaged": "マネージド DSH",
   "remoteAttachOnly": "既存 DSH",

@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../companion/companion_state.dart';
 import '../runtime/runtime_state.dart';
+import '../remote/cache/remote_data_cache.dart';
 import 'connection_state.dart';
 import 'hosts_state.dart';
 import '../runtime/local_paths.dart';
@@ -333,6 +334,10 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
         cache.stamp(_all, identity, client);
         _origin = cache.origin(_all);
         _readTitles(r, client);
+        final host = _host;
+        if (host != null) {
+          unawaited(r.read(remoteDataCacheProvider).writeSessions(RemoteDataCache.hostKey(host), _visible()));
+        }
       }
     }
     return _visible();
