@@ -10,13 +10,14 @@ import 'support/history_fill_harness.dart' show historyFrame, historySnapshot;
 /// already has instead of replacing it: that is what lets the app resume a
 /// transcript it read back from disk.
 class _Opened {
-  _Opened(this.host, this.client, this.sub, this.snapshots, this.requests, this.errors);
+  _Opened(this.host, this.client, this.sub, this.snapshots, this.requests, this.followRequests, this.errors);
 
   final FakeDsh host;
   final DshClient client;
   final StreamSubscription<DshEvent> sub;
   final List<SessionSnapshotEvent> snapshots;
   final List<Map<String, Object?>> requests;
+  final List<Map<String, Object?>> followRequests;
   final List<Object> errors;
 
   Future<void> close() async {
@@ -39,6 +40,7 @@ Future<_Opened> _open({
   await connection.login(FakeDsh.token);
   final client = DshClient(connection);
   final requests = <Map<String, Object?>>[];
+  final followRequests = <Map<String, Object?>>[];
   final snapshots = <SessionSnapshotEvent>[];
   final errors = <Object>[];
   final first = Completer<SessionSnapshotEvent>();
@@ -52,6 +54,7 @@ Future<_Opened> _open({
   };
   host.onOpen = (socket, id, endpoint, payload) {
     if (endpoint != 'session/follow') return;
+    followRequests.add(Map<String, Object?>.from((payload as Map)['request'] as Map));
     socket.item(id, historySnapshot(cursor, records));
   };
   final sub = client
@@ -81,7 +84,7 @@ Future<_Opened> _open({
     await host.close();
     rethrow;
   }
-  return _Opened(host, client, sub, snapshots, requests, errors);
+  return _Opened(host, client, sub, snapshots, requests, followRequests, errors);
 }
 
 void main() {
@@ -92,6 +95,7 @@ void main() {
       expect(snapshot.isResync, isTrue);
       expect(snapshot.cursor, 8);
       expect(snapshot.events.map((e) => e.seq), [7, 8]);
+      expect(opened.followRequests.single['sinceSeq'], 6);
       expect(opened.requests, isEmpty);
     } finally {
       await opened.close();

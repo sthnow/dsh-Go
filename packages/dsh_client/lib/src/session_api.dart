@@ -1124,6 +1124,7 @@ class _SessionWatch {
     if (options.assistantStream) 'assistantStream': true,
     if (options.maxMessages != null) 'maxMessages': options.maxMessages,
     if (options.turnWindow != null) 'turnWindow': options.turnWindow!.toJson(),
+    if (options.sinceSeq != null) 'sinceSeq': options.sinceSeq,
   };
 
   /// Sleeps [delay]; false when the watch stopped meanwhile.
