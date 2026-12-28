@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../companion/companion_mind.dart';
 import '../desktop/platform.dart';
 import '../performance/performance_state.dart';
+import '../remote/cache/remote_data_cache.dart';
 import '../secrets/secure_storage.dart';
 import 'provider_keys.dart';
 import 'read_list_epoch.dart';
@@ -464,12 +465,25 @@ class SettingsController extends Notifier<AppSettings> {
     await prefs.setBool(_chatSuggestionsKey, value);
   }
 
-  Future<void> setCacheRemoteData(bool value) async {
-    await _loaded;
-    if (!ref.mounted) return;
-    state = state.copyWith(cacheRemoteData: value);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_cacheRemoteDataKey, value);
+  Future<void> _cacheSettingsQueue = Future<void>.value();
+
+  Future<void> setCacheRemoteData(bool value) {
+    final result = _cacheSettingsQueue.then((_) async {
+      await _loaded;
+      if (!ref.mounted) return;
+      final previous = ref.read(remoteDataCacheProvider);
+      if (!value) previous.revoke();
+      state = state.copyWith(cacheRemoteData: value);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (!await prefs.setBool(_cacheRemoteDataKey, value)) throw StateError('cache preference not saved');
+      } finally {
+        // This also runs without an active chat, and even on preference failure.
+        if (!value) await previous.clear();
+      }
+    });
+    _cacheSettingsQueue = result.catchError((Object _) {});
+    return result;
   }
 
   Future<void> setAutoStartLocal(bool value) async {

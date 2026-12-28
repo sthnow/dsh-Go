@@ -335,8 +335,8 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
         _origin = cache.origin(_all);
         _readTitles(r, client);
         final host = _host;
-        if (host != null) {
-          unawaited(r.read(remoteDataCacheProvider).writeSessions(RemoteDataCache.hostKey(host), _visible()));
+        if (host != null && identity != null && identity == r.read(readListIdentityProvider)) {
+          unawaited(r.read(remoteDataCacheProvider).writeSessions(r.read(remoteCacheScopeProvider), _visible()));
         }
       }
     }

@@ -59,9 +59,13 @@ SessionLogEvent _prompt(int seq, String text) => _event(seq, 'user/message', {
 ProviderContainer _offline(RemoteDataCache cache) => ProviderContainer(
   overrides: <Override>[
     activeHostProvider.overrideWith(FixedHost.new),
+    remoteCacheScopeProvider.overrideWith((ref) {
+      final identity = ref.watch(readListIdentityProvider);
+      return identity == null ? '' : RemoteDataCache.scopedKey(HostRef.local, identity);
+    }),
     switchConnectionProvider.overrideWith(() => SwitchConnection(null)),
     activeConnectionProvider.overrideWith((ref) => ref.watch(switchConnectionProvider)),
-    switchIdentityProvider.overrideWith(() => SwitchIdentity(null)),
+    switchIdentityProvider.overrideWith(() => SwitchIdentity(ReadListIdentity.of(['account-a']))),
     readListIdentityProvider.overrideWith((ref) => ref.watch(switchIdentityProvider)),
     localSafeModeProvider.overrideWithValue(false),
     workspacesProvider.overrideWith(() => SwitchWorkspaces()),
@@ -88,7 +92,7 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('offline-read-test');
     cache = RemoteDataCache(enabled: true, root: () async => root);
-    hostKey = RemoteDataCache.hostKey(HostRef.local);
+    hostKey = RemoteDataCache.scopedKey(HostRef.local, ReadListIdentity.of(['account-a']));
   });
 
   tearDown(() async {

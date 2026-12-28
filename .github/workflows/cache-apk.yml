@@ -31,12 +31,13 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-noto-cjk-extra fonts-noto-color-emoji
           sudo install -Dm644 /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf /usr/share/fonts/noto/NotoColorEmoji.ttf
-          (cd packages/dsh_client && PUB_HOSTED_URL=https://pub.flutter-io.cn dart pub get --enforce-lockfile && dart test test/watch_since_seq_test.dart) || client_failed=1
+          (cd packages/dsh_client && PUB_HOSTED_URL=https://pub.flutter-io.cn dart pub get --enforce-lockfile && dart test test/watch_since_seq_test.dart test/watch_history_fill_test.dart test/watch_history_ownership_test.dart test/watch_generation_recovery_test.dart test/watch_window_test.dart) || client_failed=1
           cd app
           flutter pub get --enforce-lockfile
           python3 tool/l10n_merge.py
           flutter test test/remote/remote_data_cache_test.dart test/state/remote_offline_read_test.dart test/chat/offline_banner_test.dart
           test "${client_failed:-0}" = 0
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings lib/remote/cache/remote_data_cache.dart lib/state/chat_state.dart lib/state/attachments.dart lib/state/sessions_state.dart lib/state/drawer_view_state.dart lib/state/settings_state.dart lib/ui/remote/remote_screen.dart
       - name: Recover only the runtime from the pinned upstream release
         env:
           SOURCE_APK: https://github.com/ccch1mneyyy/dsh-Go/releases/download/v2.3.3/dsh-go-2.3.3-arm64.apk

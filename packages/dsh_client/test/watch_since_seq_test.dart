@@ -33,7 +33,9 @@ Future<_Opened> _open({
   required int cursor,
   required List<Map<String, Object?>> records,
   int? sinceSeq,
+  bool includeSyncEvents = false,
   Map<int, List<Map<String, Object?>>> pages = const {},
+  bool pageHasMore = false,
 }) async {
   final host = await FakeDsh.start();
   final connection = DshConnection(host.baseUri);
@@ -49,7 +51,7 @@ Future<_Opened> _open({
     requests.add(request);
     return {
       'ok': true,
-      'value': {'records': pages[request['beforeSeq']! as int] ?? const <Map<String, Object?>>[], 'hasMore': false},
+      'value': {'records': pages[request['beforeSeq']! as int] ?? const <Map<String, Object?>>[], 'hasMore': pageHasMore},
     };
   };
   host.onOpen = (socket, id, endpoint, payload) {
@@ -60,7 +62,7 @@ Future<_Opened> _open({
   final sub = client
       .watch(
         's',
-        options: WatchOptions(sinceSeq: sinceSeq, includeSyncEvents: false, includeHostEvents: false),
+        options: WatchOptions(sinceSeq: sinceSeq, includeSyncEvents: includeSyncEvents, includeHostEvents: false),
       )
       .listen(
         (event) {
@@ -93,6 +95,7 @@ Future<void> _reconnect({
   required WatchOptions options,
   required Map<String, Object?> next,
   required void Function(List<Map<String, Object?>> requests, SessionSnapshotEvent first, SessionSnapshotEvent second) check,
+  int? liveSeq,
 }) async {
   final host = await FakeDsh.start();
   addTearDown(host.close);
@@ -103,8 +106,11 @@ Future<void> _reconnect({
     if (endpoint != 'session/follow') return;
     requests.add(Map<String, Object?>.from((payload['args']! as Map)['request']! as Map));
     socket.item(id, requests.length == 1 ? historySnapshot(4, [for (var i = 1; i <= 4; i++) historyFrame(i)]) : next);
+    if (requests.length == 1 && liveSeq != null) socket.item(id, historyFrame(liveSeq));
   };
-  final snapshots = StreamIterator(client.watch('s', options: options).where((e) => e is SessionSnapshotEvent));
+  final snapshots = StreamIterator(
+    client.watch('s', options: options).where((e) => e is SessionSnapshotEvent || e is SessionLogEvent),
+  );
   addTearDown(snapshots.cancel);
   Future<SessionSnapshotEvent> receive() async {
     expect(await snapshots.moveNext().timeout(const Duration(seconds: 10)), isTrue);
@@ -112,6 +118,10 @@ Future<void> _reconnect({
   }
 
   final first = await receive();
+  if (liveSeq != null) {
+    expect(await snapshots.moveNext().timeout(const Duration(seconds: 10)), isTrue);
+    expect((snapshots.current as SessionLogEvent).seq, liveSeq);
+  }
   await host.sockets.single.ws.close();
   final second = await receive();
   expect(requests, hasLength(2));
@@ -146,6 +156,7 @@ void main() {
         expect(requests.last['sinceSeq'], 4);
         final transcript = ChatTranscript()..apply(first)..apply(second);
         expect(transcript.events.map((e) => e.seq), [1, 2, 3, 4]);
+        expect(second.isResync, isTrue);
         expect(second.events, isEmpty);
       },
     );
@@ -159,6 +170,19 @@ void main() {
     } finally {
       await opened.close();
     }
+  });
+
+  test('an opted-in reconnect uses the newest live log sequence, not the snapshot cursor', () async {
+    await _reconnect(
+      options: const WatchOptions(resumeHistory: true, includeHostEvents: false),
+      liveSeq: 5,
+      next: {...historySnapshot(6, [historyFrame(6)]), 'resumedFromSeq': 5},
+      check: (requests, first, second) {
+        expect(requests.map((r) => r['sinceSeq']), [null, 5]);
+        expect(second.isResync, isTrue);
+        expect(second.events.map((e) => e.seq), [6]);
+      },
+    );
   });
 
   test('default watch keeps the legacy request on reconnect', () async {
@@ -253,6 +277,69 @@ void main() {
     }
     expect(opened.errors, isEmpty);
   });
+
+  for (final includeSyncEvents in [false, true]) {
+    test('pagination with an internal hole cannot merge cached history (sync: $includeSyncEvents)', () async {
+      final opened = await _open(
+        cursor: 10,
+        records: [historyFrame(10)],
+        sinceSeq: 6,
+        includeSyncEvents: includeSyncEvents,
+        pageHasMore: true,
+        pages: {
+          10: [historyFrame(7), historyFrame(9)],
+        },
+      );
+      try {
+        final snapshot = opened.snapshots.single;
+        final transcript = ChatTranscript()..seedTail([_event(5), _event(6)])..apply(snapshot);
+        expect(snapshot.isResync, isFalse);
+        expect(transcript.events.map((e) => e.seq), [10]);
+        expect(opened.requests.map((r) => r['beforeSeq']), [10]);
+        expect(opened.followRequests, hasLength(1));
+      } finally {
+        await opened.close();
+      }
+      expect(opened.errors, isEmpty);
+    });
+  }
+
+  for (final recovers in [true, false]) {
+    test('an internal snapshot gap forces a cursorless baseline (recovers: $recovers)', () async {
+      final host = await FakeDsh.start();
+      addTearDown(host.close);
+      final client = await DshClient.connect(
+        baseUri: host.baseUri,
+        token: FakeDsh.token,
+        muxOptions: const MuxOptions(retryCaps: [Duration(milliseconds: 10)]),
+      );
+      addTearDown(client.close);
+      final requestedCursors = <Object?>[];
+      host.onOpen = (socket, id, endpoint, payload) {
+        if (endpoint != 'session/follow') return;
+        requestedCursors.add(((payload['args']! as Map)['request']! as Map)['sinceSeq']);
+        final records = requestedCursors.length == 1 || !recovers
+            ? [historyFrame(7), historyFrame(9)]
+            : [historyFrame(7), historyFrame(8), historyFrame(9)];
+        socket.item(id, historySnapshot(9, records));
+      };
+      final first = client
+          .watch('s', options: const WatchOptions(sinceSeq: 6, includeHostEvents: false, includeSyncEvents: true))
+          .where((event) => event is SessionSnapshotEvent)
+          .first
+          .timeout(const Duration(seconds: 10));
+      if (recovers) {
+        final snapshot = await first as SessionSnapshotEvent;
+        final transcript = ChatTranscript()..seedTail([_event(5), _event(6)])..apply(snapshot);
+        expect(snapshot.isResync, isFalse);
+        expect(transcript.events.map((e) => e.seq), [7, 8, 9]);
+        expect(requestedCursors, [6, null]);
+      } else {
+        await expectLater(first, throwsA(isA<DshProtocolException>()));
+        expect(requestedCursors, [6, null, null, null, null, null]);
+      }
+    });
+  }
 
   test('a replaced Host log drops the cached cursor instead of merging', () async {
     final opened = await _open(

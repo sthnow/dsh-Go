@@ -15,7 +15,6 @@ import '../l10n/l10n.dart';
 import '../remote/cache/remote_data_cache.dart';
 import 'attachment_files_ohos.dart';
 import 'connection_state.dart';
-import 'hosts_state.dart';
 
 /// Something picked in the composer and not sent yet.
 ///
@@ -576,8 +575,8 @@ final sessionImageProvider = FutureProvider.autoDispose.family<Uint8List, (Strin
   ref.onResume(() => release?.cancel());
   ref.onDispose(() => release?.cancel());
   // A picture already on this phone opens without a round trip.
-  final cache = ref.read(remoteDataCacheProvider);
-  final hostKey = RemoteDataCache.hostKey(ref.read(activeHostProvider));
+  final cache = ref.watch(remoteDataCacheProvider);
+  final hostKey = ref.watch(remoteCacheScopeProvider);
   final cacheKey = '$sessionId/${attachment.attachmentId}';
   final cached = await cache.readAttachment(hostKey, cacheKey);
   final Uint8List bytes;
@@ -586,7 +585,7 @@ final sessionImageProvider = FutureProvider.autoDispose.family<Uint8List, (Strin
   } else {
     if (client == null) throw StateError(appL10n.commonNotConnected);
     bytes = (await client.attachment(sessionId, attachment)).bytes;
-    unawaited(cache.writeAttachment(hostKey, cacheKey, bytes));
+    if (ref.mounted) unawaited(cache.writeAttachment(hostKey, cacheKey, bytes));
   }
   if (ref.mounted) ref.onDispose(() => _evictSessionThumbnails(bytes));
   return bytes;

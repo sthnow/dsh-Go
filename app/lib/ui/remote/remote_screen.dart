@@ -282,7 +282,14 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
               spot: Spots.remoteCacheData,
               subtitle: l10n.remoteCacheDataHint,
               value: ref.watch(settingsProvider.select((settings) => settings.cacheRemoteData)),
-              onChanged: (value) => unawaited(ref.read(settingsProvider.notifier).setCacheRemoteData(value)),
+              onChanged: (value) async {
+                try {
+                  await ref.read(settingsProvider.notifier).setCacheRemoteData(value);
+                } on Object {
+                  if (!mounted) return;
+                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(l10n.commonFailedTryAgain)));
+                }
+              },
             ),
             SettingsSwitchTile(
               key: const ValueKey('remote-compact-history'),

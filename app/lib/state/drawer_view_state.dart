@@ -575,8 +575,8 @@ final _externalUnindexedProvider = Provider<Set<String>>((ref) {
 
 final cachedSessionRowsProvider = FutureProvider.autoDispose<List<SessionSummary>>((ref) async {
   final cache = ref.watch(remoteDataCacheProvider);
-  final host = ref.watch(activeHostProvider);
-  return await cache.readSessions(RemoteDataCache.hostKey(host)) ?? const [];
+  final scope = ref.watch(remoteCacheScopeProvider);
+  return await cache.readSessions(scope) ?? const [];
 });
 
 /// Null until the list (and a selected workspace's members) have arrived.
@@ -612,7 +612,7 @@ final drawerScopeProvider = Provider<DrawerScope?>((ref) {
       // folders, no DS Bot split, no workspace scope — those need the host's
       // registry. A selected workspace therefore shows nothing rather than
       // rows it cannot prove belong to it.
-      final rows = connection == null && prefs.selected == null ? ref.watch(cachedSessionRowsProvider).value : null;
+      final rows = connection == null && prefs.selected == null ? ref.watch(cachedSessionRowsProvider).asData?.value : null;
       if (rows == null) return null;
       final kept = [
         for (final row in rows)

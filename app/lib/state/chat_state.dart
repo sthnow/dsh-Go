@@ -650,15 +650,32 @@ class ChatController extends Notifier<ChatState> {
     // Reconnecting to the same Host keeps the existing conversation consent.
     final host = ref.watch(activeHostProvider);
     _cache = ref.watch(remoteDataCacheProvider);
-    _cacheHostKey = RemoteDataCache.hostKey(host);
-    if (_approvalHost != host) {
+    final key = ref.watch(remoteCacheScopeProvider);
+    if (_cache?.enabled != true) {
+      _offlineSeeded = false;
+      _offlineTitle = null;
+    }
+    final identityChanged = _cacheHostKey != key;
+    _cacheHostKey = key;
+    if (_approvalHost != host || identityChanged) {
+      _retireHostRequests();
+      _followSnapshot = null;
+      _model = null;
+      _commands.removeWhere((_, _) => true);
+      _pending = const [];
+      _inboxSeen.clear();
+      _withdrawn.clear();
+      _claimedAt.clear();
+      _retryingFailed.clear();
+      _unsettled = null;
+      _lookupKey = null;
+      _lastCacheWrite = DateTime.fromMillisecondsSinceEpoch(0);
       _transcript = ChatTranscript();
       _offlineSeeded = false;
       _offlineTitle = null;
       // These requests belong to the previous Host, even if the new Host has
       // the same session id. A new watch replays its own mux's pending requests.
       // Retire only the local cards; do not answer or cancel the old Host's work.
-      _retireHostRequests();
       _approvalHost = host;
       _defaultModelSaveFailed = false;
       _approvalScope = Object();
@@ -943,7 +960,7 @@ class ChatController extends Notifier<ChatState> {
       unawaited(_resumeFromDisk(client, pulse, current));
       return;
     }
-    _watch(client, pulse, current, sinceSeq: _cache?.enabled == true ? _transcript.cursor : null);
+    _watch(client, pulse, current, sinceSeq: _cache?.enabled == true && _transcript.cursor > 0 ? _transcript.cursor : null);
   }
 
   // An empty delta is useful only after its actual base is in memory.
@@ -965,13 +982,15 @@ class ChatController extends Notifier<ChatState> {
   /// for it (issue #101): the cached tail, read-only, titled as the list last
   /// knew it. A follow that lands first simply wins.
   Future<void> _seedOfflineTail() async {
-    if (_offlineSeeded) return;
+    if (_offlineSeeded || _cache?.enabled != true || _transcript.cursor >= 0) return;
     _offlineSeeded = true;
     final cache = _cache;
     if (cache == null) return;
-    final cached = await cache.readTranscript(_cacheHostKey, sessionId);
-    final rows = await cache.readSessions(_cacheHostKey);
-    if (!ref.mounted || _client != null || !identical(cache, _cache)) return;
+    final owner = _listenOwner;
+    final key = _cacheHostKey;
+    final cached = await cache.readTranscript(key, sessionId);
+    final rows = await cache.readSessions(key);
+    if (!ref.mounted || _client != null || !identical(cache, _cache) || !identical(owner, _listenOwner) || key != _cacheHostKey) return;
     if (cached != null) _transcript.seedTail(cached.events);
     _offlineTitle = rows?.where((row) => row.sessionId == sessionId).map((row) => row.title).nonNulls.firstOrNull;
     state = _retained(loading: false, offline: true, title: _offlineTitle);
@@ -983,6 +1002,7 @@ class ChatController extends Notifier<ChatState> {
           sessionId,
           options: WatchOptions(
             sinceSeq: sinceSeq,
+            resumeHistory: _cache?.enabled == true,
             assistantStream: !_quiet,
             includeSyncEvents: true,
             activate: true,

@@ -129,9 +129,8 @@ class WatchOptions {
   /// Reconcile requests not redelivered after a new Host ready generation.
   final Duration hostRequestGrace;
 
-  /// Last event sequence a previous watch already applied (e.g. read back from
-  /// a local cache). The first snapshot then resyncs from this point instead of
-  /// replacing the whole log, and only the gap is filled.
+  /// Positive sequence of the last event the caller already holds (e.g. from a
+  /// local cache). The first snapshot merges only if history can be joined.
   final int? sinceSeq;
 
   /// Allow later follows to send the latest applied sequence even when the
@@ -1103,10 +1102,9 @@ class _Resync implements Exception {
 /// Implements [DshClient.watch].
 ///
 /// Guarantees:
-/// 1. Every follow generation starts with a [SessionSnapshotEvent]. On a
-///    resync its `events` cover everything after the last durable event this
-///    stream delivered (gaps are filled from `session/page`), so merging by
-///    `seq` never leaves holes.
+/// 1. Every follow generation starts with a [SessionSnapshotEvent]. Cached
+///    history is merged only across a contiguous cut (repair via `session/page`),
+///    otherwise a new baseline replaces it.
 /// 2. Durable [SessionLogEvent]s after a snapshot are strictly contiguous
 ///    (`seq == previous + 1`); duplicates are dropped, holes are repaired
 ///    from history before delivery.
@@ -1119,8 +1117,9 @@ class _Resync implements Exception {
 class _SessionWatch {
   _SessionWatch(this.client, this.sessionId, this.options) {
     _controller = StreamController<DshEvent>(onListen: _start, onCancel: _stop);
-    _lastSeq = options.sinceSeq ?? -1;
-    _resuming = options.sinceSeq != null;
+    final initialSeq = options.sinceSeq ?? -1;
+    _lastSeq = initialSeq > 0 ? initialSeq : -1;
+    _resumeHistory = options.resumeHistory || initialSeq > 0;
   }
 
   final DshClient client;
@@ -1133,10 +1132,12 @@ class _SessionWatch {
   MuxReadyWait? _readyWait;
   MuxStream? _current;
   bool _stopped = false;
-  int _lastSeq = -1;
+  late int _lastSeq;
+  late final bool _resumeHistory;
 
-  /// The first snapshot resumes the seq a cached transcript ends at.
-  bool _resuming = false;
+  /// A malformed resume cannot be used as a baseline. Omit the cursor until
+  /// an intact replacement has been accepted.
+  bool _replaceHistory = false;
   int? _assistantRevision;
   int _failures = 0;
   int _resyncs = 0;
@@ -1236,7 +1237,7 @@ class _SessionWatch {
     if (options.assistantStream) 'assistantStream': true,
     if (options.maxMessages != null) 'maxMessages': options.maxMessages,
     if (options.turnWindow != null) 'turnWindow': options.turnWindow!.toJson(),
-    if (options.sinceSeq != null && _lastSeq > 0) 'sinceSeq': _lastSeq,
+    if (_resumeHistory && !_replaceHistory && _lastSeq > 0) 'sinceSeq': _lastSeq,
   };
 
   /// Sleeps [delay]; false when the watch stopped meanwhile.
@@ -1325,7 +1326,7 @@ class _SessionWatch {
         await for (final item in stream.items) {
           if (_stopped) break;
           if (!opened) {
-            final first = parseFollowFrame(sessionId, item, isResync: _lastSeq >= 0);
+            final first = parseFollowFrame(sessionId, item);
             if (first is! SessionSnapshotEvent) throw const _Resync('follow opened without snapshot');
             await _onSnapshot(first);
             opened = true;
@@ -1399,47 +1400,51 @@ class _SessionWatch {
 
   Future<void> _onSnapshot(SessionSnapshotEvent snapshot) async {
     final epoch = _epoch!;
-    _assistantRevision = snapshot.assistantRevision;
+    _checkHistoryOwner(epoch);
     var events = snapshot.events;
-    // A resume point read back from a device cache: the log it describes may be
-    // gone or replaced, so its gaps are checked instead of assumed.
-    final resuming = _resuming;
-    if (_lastSeq >= 0 && snapshot.cursor > _lastSeq) {
-      final firstSeq = events.isEmpty ? snapshot.cursor + 1 : events.first.seq;
-      if (firstSeq > _lastSeq + 1) {
-        final filled = await _fill(from: _lastSeq + 1, before: firstSeq, through: snapshot.cursor);
+    var isResync = _lastSeq >= 0 && !_replaceHistory && snapshot.cursor >= _lastSeq;
+    final afterSnapshot = snapshot.cursor + 1;
+    final firstSeq = events.isEmpty ? afterSnapshot : events.first.seq;
+    if (_resumeHistory && !_covers(events, from: firstSeq, before: afterSnapshot)) {
+      _replaceHistory = true;
+      throw const _Resync('incomplete follow snapshot history');
+    }
+    if (isResync && snapshot.cursor > _lastSeq) {
+      final nextSeq = _lastSeq + 1;
+      if (firstSeq > nextSeq) {
+        final filled = await _fill(
+          from: nextSeq,
+          before: firstSeq,
+          through: snapshot.cursor,
+          allowIncomplete: !_resumeHistory && !options.includeSyncEvents,
+        );
         _checkHistoryOwner(epoch);
-        if (resuming && (filled.isEmpty || filled.first.seq != _lastSeq + 1)) {
-          // The Host no longer holds the gap, so the cached tail cannot be
-          // joined to it: start over from this window.
-          if (_stopped || !epoch.isCurrent || !identical(_epochGeneration, client.mux.generation)) {
-            throw const DshCarrierLostException('follow snapshot belongs to a retired generation');
-          }
-          _resuming = false;
-          _lastSeq = snapshot.cursor;
-          _failures = 0;
-          _emit(snapshot.withEvents(events, followEpoch: epoch, isResync: false));
-          return;
+        if (filled == null) {
+          if (!_resumeHistory) throw const _Resync('incomplete snapshot history repair');
+          // An intact window can replace the cache, but an empty delta cannot.
+          isResync = false;
+        } else {
+          events = [...filled, ...events];
         }
-        if (options.includeSyncEvents) {
-          var expected = _lastSeq + 1;
-          for (final event in filled) {
-            if (event.seq != expected++) throw const _Resync('incomplete snapshot history repair');
-          }
-          if (expected != firstSeq) throw const _Resync('incomplete snapshot history repair');
-        }
-        events = [...filled, ...events];
       }
     }
-    if (_stopped || !epoch.isCurrent || !identical(_epochGeneration, client.mux.generation)) {
-      throw const DshCarrierLostException('follow snapshot belongs to a retired generation');
+    if (_resumeHistory && !isResync && events.isEmpty && snapshot.cursor >= 0) {
+      _replaceHistory = true;
+      throw const _Resync('empty follow snapshot cannot replace history');
     }
-    // A log replaced under the cached resume point merges into nothing.
-    final replaced = _resuming && snapshot.cursor < _lastSeq;
-    _resuming = false;
+    _replaceHistory = false;
+    _assistantRevision = snapshot.assistantRevision;
     _lastSeq = snapshot.cursor;
     _failures = 0;
-    _emit(snapshot.withEvents(events, followEpoch: epoch, isResync: replaced ? false : null));
+    _emit(snapshot.withEvents(events, followEpoch: epoch, isResync: isResync));
+  }
+
+  static bool _covers(List<SessionLogEvent> events, {required int from, required int before}) {
+    if (events.length != before - from) return false;
+    for (var i = 0; i < events.length; i++) {
+      if (events[i].seq != from + i) return false;
+    }
+    return true;
   }
 
   Future<void> _onFrame(Object? item) async {
@@ -1454,9 +1459,7 @@ class _SessionWatch {
           final epoch = _epoch!;
           final filled = await _fill(from: _lastSeq + 1, before: event.seq, through: event.seq - 1);
           _checkHistoryOwner(epoch);
-          if (filled.isEmpty || filled.first.seq != _lastSeq + 1 || filled.last.seq != event.seq - 1) {
-            throw _Resync('unrepairable gap before seq ${event.seq}');
-          }
+          if (filled == null) throw _Resync('unrepairable gap before seq ${event.seq}');
           filled.forEach(_emit);
         }
         _lastSeq = event.seq;
@@ -1482,7 +1485,12 @@ class _SessionWatch {
     }
   }
 
-  Future<List<SessionLogEvent>> _fill({required int from, required int before, required int through}) async {
+  Future<List<SessionLogEvent>?> _fill({
+    required int from,
+    required int before,
+    required int through,
+    bool allowIncomplete = false,
+  }) async {
     final epoch = _epoch!;
     final out = <SessionLogEvent>[];
     var beforeSeq = before;
@@ -1501,11 +1509,15 @@ class _SessionWatch {
       _checkHistoryOwner(epoch);
       final usable = page.events.where((e) => e.seq >= from && e.seq < beforeSeq).toList();
       if (usable.isEmpty) break;
+      final firstSeq = usable.first.seq;
+      // The next page is strictly older, so it cannot repair a hole here.
+      if (!allowIncomplete && !_covers(usable, from: firstSeq, before: beforeSeq)) return null;
       // Reverse each page now, then the whole result, without shifting the accumulated prefix.
       out.addAll(usable.reversed);
-      beforeSeq = usable.first.seq;
+      beforeSeq = firstSeq;
       if (!page.hasMore) break;
     }
+    if (!allowIncomplete && beforeSeq != from) return null;
     return out.reversed.toList();
   }
 }
