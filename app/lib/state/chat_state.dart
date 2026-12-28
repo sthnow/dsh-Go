@@ -960,18 +960,19 @@ class ChatController extends Notifier<ChatState> {
       unawaited(_resumeFromDisk(client, pulse, current));
       return;
     }
-    _watch(client, pulse, current, sinceSeq: _cache?.enabled == true && _transcript.cursor > 0 ? _transcript.cursor : null);
+    final cursor = _cache?.enabled == true && _transcript.cursor > 0 ? _transcript.cursor : null;
+    _watch(client, pulse, current, sinceSeq: cursor);
   }
 
   // An empty delta is useful only after its actual base is in memory.
   Future<void> _resumeFromDisk(DshClient client, RunPulse pulse, bool Function() current) async {
     final cached = await _cache!.readTranscript(_cacheHostKey, sessionId);
     if (!current()) return;
-    if (cached != null && cached.cursor > 0) {
+    if (_cache?.enabled == true && cached != null && cached.cursor > 0) {
       _transcript.seedTail(cached.events);
       state = _retained(loading: false);
     }
-    _watch(client, pulse, current, sinceSeq: _transcript.cursor > 0 ? _transcript.cursor : null);
+    _watch(client, pulse, current, sinceSeq: _cache?.enabled == true && _transcript.cursor > 0 ? _transcript.cursor : null);
   }
 
   /// This screen already painted the phone's own copy of the conversation.
@@ -990,7 +991,8 @@ class ChatController extends Notifier<ChatState> {
     final key = _cacheHostKey;
     final cached = await cache.readTranscript(key, sessionId);
     final rows = await cache.readSessions(key);
-    if (!ref.mounted || _client != null || !identical(cache, _cache) || !identical(owner, _listenOwner) || key != _cacheHostKey) return;
+    if (!ref.mounted || _client != null || !identical(cache, _cache) || !identical(owner, _listenOwner)) return;
+    if (!cache.enabled || key != _cacheHostKey) return;
     if (cached != null) _transcript.seedTail(cached.events);
     _offlineTitle = rows?.where((row) => row.sessionId == sessionId).map((row) => row.title).nonNulls.firstOrNull;
     state = _retained(loading: false, offline: true, title: _offlineTitle);
@@ -1144,7 +1146,7 @@ class ChatController extends Notifier<ChatState> {
   void _scheduleCacheWrite() {
     if (_transcript.cursor < 0 || _cache?.enabled != true) return;
     final now = DateTime.now();
-    if (now.difference(_lastCacheWrite) < const Duration(seconds: 2)) return;
+    if (_transcript.cursor > 0 && now.difference(_lastCacheWrite) < const Duration(seconds: 2)) return;
     _lastCacheWrite = now;
     unawaited(_writeCache());
   }

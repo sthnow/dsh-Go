@@ -205,7 +205,17 @@ class RemoteDataCache {
     if (!enabled) return Future<void>.value();
     // A transcript may include years of older pages. Snapshot only the bounded tail.
     final tail = events.length > maxEvents ? events.skip(events.length - maxEvents).toList() : events.toList();
-    if (tail.isEmpty) return Future<void>.value();
+    if (tail.isEmpty) {
+      // A rollback to an empty log must not replay its old tail on cold start.
+      return _write(() async {
+        final dir = await _dir(hostKey, create: false);
+        if (dir == null || !enabled) return;
+        final file = File('${dir.path}/${_digest(sessionId)}.jsonl');
+        if (await file.exists()) await file.delete();
+        _cursors.remove(_cursorKey(hostKey, sessionId));
+        await _writeIndex();
+      });
+    }
     return _write(() async {
       final dir = await _dir(hostKey);
       if (dir == null) return;

@@ -132,6 +132,35 @@ void main() {
     expect(await cache.readTranscript('relay:a', 's'), isNull);
   });
 
+  test('an authoritative empty history invalidates the previous disk tail', () async {
+    final cache = build();
+    await cache.writeTranscript('relay:a', 'reset', [_event(1), _event(2)]);
+    await cache.writeTranscript('relay:a', 'reset', const []);
+    expect(await build().readTranscript('relay:a', 'reset'), isNull);
+    final fresh = build();
+    await fresh.hydrate();
+    expect(fresh.cachedCursor('relay:a', 'reset'), isNull);
+  });
+
+  test('reenabling after clear preserves the new generation but refuses stale writes', () async {
+    final old = build();
+    await old.writeAttachment('relay:a', 'x', Uint8List.fromList([5]));
+    final removed = old.clear();
+    final fresh = build();
+    await fresh.writeAttachment('relay:a', 'x', Uint8List.fromList([8]));
+    await removed;
+    await old.writeAttachment('relay:a', 'x', Uint8List.fromList([99]));
+    expect(await fresh.readAttachment('relay:a', 'x'), [8]);
+  });
+
+  test('a failed clear is reported and does not poison later writes', () async {
+    final failing = RemoteDataCache(enabled: true, root: () async => throw const FileSystemException('unavailable'));
+    await expectLater(failing.clear(), throwsA(isA<FileSystemException>()));
+    final cache = build();
+    await cache.writeSessions('relay:a', [_session('s')]);
+    expect((await cache.readSessions('relay:a'))!.single.sessionId, 's');
+  });
+
   test('a disabled cache writes and reads nothing', () async {
     final cache = build(enabled: false);
     await cache.writeSessions('relay:a', [_session('s1')]);

@@ -1428,7 +1428,8 @@ class _SessionWatch {
         }
       }
     }
-    if (_resumeHistory && !isResync && events.isEmpty && snapshot.cursor >= 0) {
+    // The empty journal (cursor zero) is a legitimate replacement after reset.
+    if (_resumeHistory && !isResync && events.isEmpty && snapshot.cursor > 0) {
       _replaceHistory = true;
       throw const _Resync('empty follow snapshot cannot replace history');
     }
