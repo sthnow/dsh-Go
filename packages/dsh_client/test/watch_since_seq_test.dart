@@ -88,6 +88,31 @@ Future<_Opened> _open({
 }
 
 void main() {
+  test('same cursor keeps disk history without a page or a repeated record', () async {
+    final opened = await _open(cursor: 6, records: [], sinceSeq: 6);
+    try {
+      final transcript = ChatTranscript()..seedTail([_event(5), _event(6)]);
+      final snapshot = opened.snapshots.single;
+      expect(snapshot.events, isEmpty);
+      expect(opened.requests, isEmpty);
+      transcript.apply(snapshot);
+      expect(transcript.events.map((e) => e.seq), [5, 6]);
+      expect(transcript.hasMoreHistory, isTrue);
+    } finally {
+      await opened.close();
+    }
+  });
+
+  test('a first visit omits the cursor for unmodified Hosts', () async {
+    final opened = await _open(cursor: 3, records: [historyFrame(3)]);
+    try {
+      expect(opened.followRequests.single, isNot(contains('sinceSeq')));
+      expect(opened.snapshots.single.isResync, isFalse);
+    } finally {
+      await opened.close();
+    }
+  });
+
   test('a contiguous snapshot resyncs from the cached cursor without a page', () async {
     final opened = await _open(cursor: 8, records: [historyFrame(7), historyFrame(8)], sinceSeq: 6);
     try {
