@@ -87,6 +87,7 @@ class WatchOptions {
     this.includeSyncEvents = false,
     this.hostRequestGrace = const Duration(seconds: 3),
     this.sinceSeq,
+    this.resumeHistory = false,
   });
 
   /// Request activation on a confirmed compatible Host. Passive readers keep
@@ -132,6 +133,10 @@ class WatchOptions {
   /// a local cache). The first snapshot then resyncs from this point instead of
   /// replacing the whole log, and only the gap is filled.
   final int? sinceSeq;
+
+  /// Allow later follows to send the latest applied sequence even when the
+  /// first follow started without a cache. A positive [sinceSeq] also opts in.
+  final bool resumeHistory;
 }
 
 class FileReceipt {

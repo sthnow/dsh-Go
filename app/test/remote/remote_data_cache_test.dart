@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -100,6 +101,35 @@ void main() {
     await cache.clear();
     expect(await cache.readAttachment('relay:a', 's1/img1'), isNull);
     expect(await cache.readSessions('relay:a'), isNull);
+  });
+
+  test('clear fences a suspended write and late callbacks using the old store', () async {
+    final blocked = Completer<void>();
+    final release = Completer<void>();
+    var first = true;
+    final cache = RemoteDataCache(enabled: true, root: () async {
+      if (first) {
+        first = false;
+        blocked.complete();
+        await release.future;
+      }
+      return root;
+    });
+    final write = cache.writeTranscript('relay:a', 's', [_event(1)]);
+    await blocked.future;
+    final cleared = cache.clear();
+    release.complete();
+    await Future.wait([write, cleared]);
+    await cache.writeAttachment('relay:a', 'late', Uint8List.fromList([42]));
+    final fresh = build();
+    expect(await fresh.readAttachment('relay:a', 'late'), isNull);
+    expect(await fresh.readTranscript('relay:a', 's'), isNull);
+  });
+
+  test('a damaged local prefix cannot advertise a cursor past missing events', () async {
+    final cache = build();
+    await cache.writeTranscript('relay:a', 's', [_event(4), _event(6)]);
+    expect(await cache.readTranscript('relay:a', 's'), isNull);
   });
 
   test('a disabled cache writes and reads nothing', () async {

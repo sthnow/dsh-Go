@@ -132,6 +132,18 @@ void main() {
     expect(c.read(drawerScopeProvider), isNull);
   });
 
+  test('a changed identity drops the previous session even when the selection id stays the same', () async {
+    await cache.writeTranscript(hostKey, 'shared', [_prompt(1, 'only A')]);
+    final c = _offline(cache);
+    addTearDown(c.dispose);
+    c.listen(chatProvider('shared'), (_, _) {});
+    await _settle(c);
+    expect(c.read(chatProvider('shared')).items, isNotEmpty);
+    c.read(switchIdentityProvider.notifier).set(ReadListIdentity.of(['account-b']));
+    await _settle(c);
+    expect(c.read(chatProvider('shared')).items, isEmpty);
+  });
+
   test('a conversation opened while the Host is away shows the kept tail', () async {
     await cache.writeSessions(hostKey, [_session('s1', title: 'Kept title', updatedAt: 2000)]);
     await cache.writeTranscript(hostKey, 's1', [

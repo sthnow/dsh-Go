@@ -87,7 +87,92 @@ Future<_Opened> _open({
   return _Opened(host, client, sub, snapshots, requests, followRequests, errors);
 }
 
+// Drop the actual loopback WebSocket under a single watch. Recreating the
+// watch here would test disk resume instead of the mux generation transition.
+Future<void> _reconnect({
+  required WatchOptions options,
+  required Map<String, Object?> next,
+  required void Function(List<Map<String, Object?>> requests, SessionSnapshotEvent first, SessionSnapshotEvent second) check,
+}) async {
+  final host = await FakeDsh.start();
+  addTearDown(host.close);
+  final client = await DshClient.connect(baseUri: host.baseUri, token: FakeDsh.token);
+  addTearDown(client.close);
+  final requests = <Map<String, Object?>>[];
+  host.onOpen = (socket, id, endpoint, payload) {
+    if (endpoint != 'session/follow') return;
+    requests.add(Map<String, Object?>.from((payload['args']! as Map)['request']! as Map));
+    socket.item(id, requests.length == 1 ? historySnapshot(4, [for (var i = 1; i <= 4; i++) historyFrame(i)]) : next);
+  };
+  final snapshots = StreamIterator(client.watch('s', options: options).where((e) => e is SessionSnapshotEvent));
+  addTearDown(snapshots.cancel);
+  Future<SessionSnapshotEvent> receive() async {
+    expect(await snapshots.moveNext().timeout(const Duration(seconds: 10)), isTrue);
+    return snapshots.current as SessionSnapshotEvent;
+  }
+
+  final first = await receive();
+  await host.sockets.single.ws.close();
+  final second = await receive();
+  expect(requests, hasLength(2));
+  check(requests, first, second);
+}
+
 void main() {
+  test('rollback on the second follow replaces an already resumed transcript', () async {
+    await _reconnect(
+      options: const WatchOptions(sinceSeq: 2, includeSyncEvents: true, includeHostEvents: false),
+      next: historySnapshot(2, [historyFrame(1), historyFrame(2)]),
+      check: (requests, first, second) {
+        final transcript = ChatTranscript()..seedTail([_event(1), _event(2)]);
+        transcript.apply(first);
+        expect(transcript.cursor, 4);
+        expect(requests.map((r) => r['sinceSeq']), [2, 4]);
+        transcript.apply(second);
+        expect(transcript.events.map((e) => e.seq), [1, 2]);
+        expect(second.isResync, isFalse);
+        expect(transcript.cursor, 2);
+      },
+    );
+  });
+
+  test('a cold first open opts into later resume with an empty delta', () async {
+    await _reconnect(
+      options: const WatchOptions(resumeHistory: true, includeSyncEvents: true, includeHostEvents: false),
+      next: {...historySnapshot(4, []), 'resumedFromSeq': 4},
+      check: (requests, first, second) {
+        expect(requests.first, isNot(contains('sinceSeq')));
+        expect(first.isResync, isFalse);
+        expect(requests.last['sinceSeq'], 4);
+        final transcript = ChatTranscript()..apply(first)..apply(second);
+        expect(transcript.events.map((e) => e.seq), [1, 2, 3, 4]);
+        expect(second.events, isEmpty);
+      },
+    );
+  });
+
+  test('zero is not a seeded transcript', () async {
+    final opened = await _open(cursor: 3, records: [historyFrame(1), historyFrame(2), historyFrame(3)], sinceSeq: 0);
+    try {
+      expect(opened.followRequests.single, isNot(contains('sinceSeq')));
+      expect(opened.snapshots.single.isResync, isFalse);
+    } finally {
+      await opened.close();
+    }
+  });
+
+  test('default watch keeps the legacy request on reconnect', () async {
+    await _reconnect(
+      options: const WatchOptions(includeHostEvents: false),
+      next: historySnapshot(5, [historyFrame(4), historyFrame(5)]),
+      check: (requests, first, second) {
+        expect(requests.every((r) => !r.containsKey('sinceSeq')), isTrue);
+        expect(second.isResync, isTrue);
+        expect(second.cursor, 5);
+      },
+    );
+  });
+
   test('same cursor keeps disk history without a page or a repeated record', () async {
     final opened = await _open(cursor: 6, records: [], sinceSeq: 6);
     try {
