@@ -67,6 +67,8 @@ jobs:
           PY
           python3 -I tooling/check_runtime_bundle.py arm64
       - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools ndk;28.2.13676358"
       - name: Assemble side build
         env:
           DSH_MAVEN_MIRRORS: '0'
@@ -74,9 +76,8 @@ jobs:
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          if [[ ! -d "$ANDROID_NDK_HOME" ]]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358'
-          fi
+          test -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          df -h "$RUNNER_TEMP"
           printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > app/android/local.properties
           mkdir -p "$RUNNER_TEMP/wrapper"
           (cd "$RUNNER_TEMP/wrapper" && touch settings.gradle && gradle wrapper --gradle-version 9.3.1)
