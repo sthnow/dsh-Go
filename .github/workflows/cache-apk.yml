@@ -37,7 +37,10 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           test -d "$ANDROID_NDK_HOME" || sdkmanager 'ndk;28.2.13676358'
           printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > app/android/local.properties
-          (cd app/android && gradle wrapper --gradle-version 9.3.1)
+          mkdir -p "$RUNNER_TEMP/wrapper"
+          (cd "$RUNNER_TEMP/wrapper" && touch settings.gradle && gradle wrapper --gradle-version 9.3.1)
+          cp "$RUNNER_TEMP/wrapper/gradlew" app/android/
+          cp "$RUNNER_TEMP/wrapper/gradle/wrapper/gradle-wrapper.jar" app/android/gradle/wrapper/
           tooling/build-apk.sh --release -f arm64 --side --no-companion --no-star
       - name: Verify package and certificate
         run: |

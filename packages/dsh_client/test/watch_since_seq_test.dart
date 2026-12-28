@@ -54,7 +54,7 @@ Future<_Opened> _open({
   };
   host.onOpen = (socket, id, endpoint, payload) {
     if (endpoint != 'session/follow') return;
-    followRequests.add(Map<String, Object?>.from((payload as Map)['request'] as Map));
+    followRequests.add(Map<String, Object?>.from((payload['args']! as Map)['request']! as Map));
     socket.item(id, historySnapshot(cursor, records));
   };
   final sub = client
