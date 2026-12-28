@@ -36,9 +36,38 @@ jobs:
           flutter pub get --enforce-lockfile
           python3 tool/l10n_merge.py
           flutter test test/remote/remote_data_cache_test.dart test/state/remote_offline_read_test.dart test/chat/offline_banner_test.dart
-      - name: Assemble bundled engine and side build
+      - name: Recover only the runtime from the pinned upstream release
+        env:
+          SOURCE_APK: https://github.com/ccch1mneyyy/dsh-Go/releases/download/v2.3.3/dsh-go-2.3.3-arm64.apk
+          SOURCE_SHA: 247c73755d1a64f140fee799ac086170dee08ac05acbdc6b3dfd4bf190bf97fd
         run: |
-          runtime/build-runtime.sh arm64-v8a
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/base.apk" "$SOURCE_APK"
+          echo "$SOURCE_SHA  $RUNNER_TEMP/base.apk" | sha256sum -c -
+          python3 - "$RUNNER_TEMP/base.apk" <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import json, sys, shutil
+          abi = 'arm64-v8a'
+          out = Path('runtime/out') / abi
+          with ZipFile(sys.argv[1]) as archive:
+              def copy(src, dest):
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  with archive.open(src) as reader, dest.open('xb') as writer:
+                      shutil.copyfileobj(reader, writer)
+              manifest = 'assets/runtime/manifest.json'
+              copy(manifest, out / manifest)
+              data = json.loads(archive.read(manifest))
+              names = [layer['asset'] for layer in data['layers'].values()] if 'layers' in data else [data['rootfs']]
+              for name in names:
+                  assert Path(name).name == name
+                  copy('assets/runtime/'+name, out/'assets/runtime'/name)
+              for name in data['jniLibs']:
+                  assert Path(name).name == name and name.endswith('.so')
+                  copy('lib/'+abi+'/'+name, out/'jniLibs'/abi/name)
+          PY
+          python3 -I tooling/check_runtime_bundle.py arm64
+      - name: Assemble side build
+        run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           test -d "$ANDROID_NDK_HOME" || sdkmanager 'ndk;28.2.13676358'
           printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > app/android/local.properties
