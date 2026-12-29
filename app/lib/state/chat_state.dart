@@ -598,8 +598,9 @@ class ChatController extends Notifier<ChatState> {
   Duration? _skew;
   bool _sameClock = false;
 
-  DshClient? get _client =>
-      _chatClient(ref.read(activeConnectionProvider), ref.read(activeHostProvider), _cacheHostKey);
+  DshClient? get _client => ref.read(warmSessionPreviewProvider)?.id == sessionId
+      ? null
+      : _chatClient(ref.read(activeConnectionProvider), ref.read(activeHostProvider), _cacheHostKey);
 
   DshClient? _chatClient(AsyncValue<HostConnection?> connection, HostRef host, String key) {
     // A retained AsyncLoading value or a local fallback has no authority to
@@ -664,8 +665,10 @@ class ChatController extends Notifier<ChatState> {
     final host = ref.watch(activeHostProvider);
     final cache = ref.watch(remoteDataCacheProvider);
     _cache = cache;
-    final key = ref.watch(remoteCacheScopeProvider);
-    final client = ref.watch(activeConnectionProvider.select((connection) => _chatClient(connection, host, key)));
+    final (scope: key, :preview) = sessionDisplayScope(ref, sessionId);
+    final client = preview
+        ? null
+        : ref.watch(activeConnectionProvider.select((connection) => _chatClient(connection, host, key)));
     final carrier = client?.carrier;
     final mode = switch (carrier) {
       null => RemoteTranscriptMode.offline,

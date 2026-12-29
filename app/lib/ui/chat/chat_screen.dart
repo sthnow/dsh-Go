@@ -201,12 +201,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       if (!mounted || !_routeCurrent) return;
       _endInteraction?.call();
       final sessionId = ref.read(currentSessionProvider);
-      if (sessionId == null) return;
+      if (sessionId == null || ref.read(warmSessionPreviewProvider)?.id == sessionId) return;
       _endInteraction = ref.read(chatProvider(sessionId).notifier).beginInteraction(() {
         final lifecycle = WidgetsBinding.instance.lifecycleState;
         return mounted &&
             (_interactionRoute?.isCurrent ?? true) &&
             ref.read(currentSessionProvider) == sessionId &&
+            ref.read(warmSessionPreviewProvider)?.id != sessionId &&
             (lifecycle == null || lifecycle == AppLifecycleState.resumed);
       });
     });
@@ -246,12 +247,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     queryPluginMentions: ({required query, prefix, required scope}) {
       final bridge = ref.read(nativeBridgeProvider);
       if (bridge == null) return Future.value(DshGoMentionResult.empty);
-      return bridge.queryMentions(
-        query: query,
-        prefix: prefix,
-        scope: scope,
-        locale: ref.read(nativeLocaleProvider),
-      );
+      return bridge.queryMentions(query: query, prefix: prefix, scope: scope, locale: ref.read(nativeLocaleProvider));
     },
   );
 
@@ -442,6 +438,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     WidgetsBinding.instance.addObserver(this);
     _scheduleInteraction();
     ref.listenManual(currentSessionProvider, (_, _) => _scheduleInteraction());
+    ref.listenManual(warmSessionPreviewProvider, (_, _) => _scheduleInteraction());
     _voice = chatVoiceInput(ref, _input, () => mounted);
     _voiceFlag = ref.read(voiceInputActiveProvider.notifier);
     _voice.addListener(_reportVoice);
@@ -456,7 +453,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       // Another conversation: nothing of this one is read aloud any more.
       ref.read(readAloudProvider.notifier).stop();
       _switchDraft(next);
-      if (next != null && next != previous) {
+      if (next != null && next != previous && ref.read(warmSessionPreviewProvider)?.id != next) {
         emitNativeSessionOpened(ref, sessionId: next, backend: 'dsh');
       }
     });
@@ -493,7 +490,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ref.read(balanceProvider.notifier).refresh();
       if (mounted) {
-        if (ref.read(currentSessionProvider) case final sid?) {
+        if (ref.read(currentSessionProvider) case final sid? when ref.read(warmSessionPreviewProvider)?.id != sid) {
           emitNativeSessionOpened(ref, sessionId: sid, backend: 'dsh');
         }
       }
@@ -560,7 +557,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   void _addPluginDrafts(List<DraftAttachment> drafts) {
     if (drafts.isEmpty) return;
     final allowFiles = canStageFiles(ref.read(activeConnectionProvider).value, ref.read(activeHostProvider));
-    final accepted = allowFiles ? drafts : [for (final d in drafts) if (d.isImage) d];
+    final accepted = allowFiles
+        ? drafts
+        : [
+            for (final d in drafts)
+              if (d.isImage) d,
+          ];
     final droppedNonImage = !allowFiles && accepted.length < drafts.length;
     _addDrafts(accepted, problem: droppedNonImage ? appL10n.stateShareImagesOnly : null);
   }
@@ -1906,6 +1908,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final sessionId = ref.watch(currentSessionProvider);
+    final preview = sessionId != null && ref.watch(warmSessionPreviewProvider.select((p) => p?.id == sessionId));
     final connAsync = ref.watch(activeConnectionProvider);
     final conn = connAsync.value;
     final host = ref.watch(activeHostProvider);
@@ -1990,7 +1993,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
               ),
             ),
           );
-    final listedTitle = sessionId == null
+    final listedTitle = sessionId == null || preview
         ? null
         : ref.watch(
             sessionsProvider.select((async) => async.value?.where((s) => s.sessionId == sessionId).firstOrNull?.title),
@@ -2121,15 +2124,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     final workspace =
         ref.watch(selectedWorkspaceProvider) ?? (newChat ? ref.watch(recentWorkspaceForNewChatProvider) : null);
     final inHostDefault = newChat && workspace == null && ref.watch(newChatInHostDefaultProvider);
-    // A one-shot subagent takes no messages: DSH Web shows it read-only.
+    // A one-shot subagent takes no messages; an automatic warm return is cache-only.
     final readOnly =
+        preview ||
         sessionId != null &&
-        ref.watch(subagentParentProvider(sessionId).select((p) => p?.address.mode == SubagentMode.oneShot));
+            ref.watch(subagentParentProvider(sessionId).select((p) => p?.address.mode == SubagentMode.oneShot));
     // A subagent conversation: 「‹ 上级对话」 takes the menu key's place, so
     // the 新对话 key would have nothing to mirror.
     final isChild = sessionId != null && ref.watch(subagentParentProvider(sessionId).select((p) => p != null));
     // A dev server still running after the turn: said under the title, as DSH Web's header does.
-    final liveJobs = sessionId == null
+    final liveJobs = sessionId == null || preview
         ? 0
         : ref.watch(jobsProvider(sessionId).select((jobs) => jobs.value?.where((job) => job.live).length ?? 0));
     // Commands running on another computer: that computer and its folder
@@ -2143,7 +2147,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       if (liveJobs > 0) l10n.chatHeaderJobs(liveJobs),
       if (execHost != null && execHost.selection != null)
         execHostLabel(l10n, execHost, phone: local)
-      else if (narrow && !isChild)
+      else if (narrow && !isChild && !preview)
         ?folderLabel(
           ref.watch(
             sessionsProvider.select(
@@ -2194,12 +2198,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     final running = chat?.running ?? false;
     final pillsBesideStrip = sessionId != null && running && !typing;
     final pillsInCapsules = !readOnly && !running && !typing;
-    final composerPills = _composerPills(
-      sessionId,
-      autoApprove: chat?.autoApprove ?? false,
-      generate: readOnly ? null : generate,
-      risk: !pillsBesideStrip,
-    );
+    final composerPills = preview
+        ? null
+        : _composerPills(
+            sessionId,
+            autoApprove: chat?.autoApprove ?? false,
+            generate: readOnly ? null : generate,
+            risk: !pillsBesideStrip,
+          );
     final headerHeight = ChatChrome.headerHeightOf(context, typing: typing);
 
     Widget backdrop(Widget child) {
@@ -2312,10 +2318,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                   topInset: headerHeight,
                                   bottomInset: ChatLayout.overlap,
                                   scrolledUnder: _edges.scrolledUnder,
-                                  onWithdraw: _withdraw,
-                                  onSendNow: _sendNow,
-                                  onEditPrompt: _compose,
-                                  onResend: _resend,
+                                  onWithdraw: preview ? null : _withdraw,
+                                  onSendNow: preview ? null : _sendNow,
+                                  onEditPrompt: preview ? null : _compose,
+                                  onResend: preview ? null : _resend,
                                   onQuote: readOnly ? null : (passage) => _quote(sessionId, passage),
                                   onToast: _composerToast,
                                   onSwitchModel: readOnly ? null : _switchModel,
@@ -2325,14 +2331,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                           ),
                         ),
                       ),
-                pluginOverlay: _ZeroInsetPluginOverlay(sessionId: sessionId),
+                pluginOverlay: preview ? const SizedBox.shrink() : _ZeroInsetPluginOverlay(sessionId: sessionId),
                 header: ChatHeader(
                   scrolledUnder: sessionId == null ? null : _edges.scrolledUnder,
                   title: title,
                   status: status,
                   sessionStatus: local ? null : sessionStatus,
                   detail: headerDetails.isEmpty ? null : headerDetails.join(' · '),
-                  sessionId: sessionId,
+                  dshSession: !preview,
+                  sessionId: preview ? null : sessionId,
                   backend: 'dsh',
                   onOpenDrawer: widget.onOpenDrawer,
                   back: widget.back,
@@ -2342,16 +2349,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                           Feel.tick();
                           ref.read(currentSessionProvider.notifier).select(null);
                         },
-                  onCall: isChild || isDesktop ? null : _callFromHeader,
+                  onCall: preview || isChild || isDesktop ? null : _callFromHeader,
                   // The title pill opens the whole session's details (on a
                   // wide window it folds and unfolds the panel beside us).
-                  onTitleTap: sessionId == null ? null : () => SessionDetailPage.open(context, sessionId, toggle: true),
+                  onTitleTap: sessionId == null || preview
+                      ? null
+                      : () => SessionDetailPage.open(context, sessionId, toggle: true),
                   // A phone's conversation has no room for it beside its title: the
                   // model is shown and picked at the composer's foot while typing.
                   // A new chat's title is only 「新对话」, so the model takes the
                   // header's right like on a wide window — picked before typing,
                   // once there is an engine to send to.
-                  trailing: narrow && (sessionId != null || !connected)
+                  trailing: preview || narrow && (sessionId != null || !connected)
                       ? null
                       : ModelChip(
                           selection: sessionId == null ? pendingModel : chat?.model,
@@ -2412,12 +2421,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                       duration: AppMotion.of(context, AppMotion.standard),
                       curve: AppMotion.std,
                       alignment: Alignment.bottomCenter,
-                      child: !connected && (chat?.offline ?? false) && (chat?.hasItems ?? false)
+                      child: !preview && !connected && (chat?.offline ?? false) && (chat?.hasItems ?? false)
                           ? Padding(
                               padding: const EdgeInsets.only(bottom: 8),
                               child: ErrorBanner(maxLines: null, info: true, message: l10n.readListOffline),
                             )
-                          : connected && sessionId != null && !(chat?.controlReady ?? true)
+                          : !preview && connected && sessionId != null && !(chat?.controlReady ?? true)
                           ? Padding(
                               padding: const EdgeInsets.only(bottom: 8),
                               child: ErrorBanner(
@@ -2529,7 +2538,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                       child: DockStack(
                         cards: [
                           ...nativeDockSlots(sessionId: sessionId, backend: 'dsh', visible: !readOnly),
-                          if (sessionId != null) ...[
+                          if (sessionId != null && !preview) ...[
                             TimelineDockSlot(sessionId: sessionId),
                             TodoDockSlot(sessionId: sessionId),
                             GoalDockSlot(sessionId: sessionId),
@@ -2596,7 +2605,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                       ),
                     ),
                   if (readOnly)
-                    const ReadOnlyBar()
+                    ReadOnlyBar(text: preview ? (connected ? l10n.stateChatSynchronizing : l10n.readListOffline) : null)
                   else
                     PetCover(
                       active:
@@ -2664,8 +2673,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                           onKeyEvent: _composerKey,
                           onContentInserted: connected ? _pasteContent : null,
                           onDesktopPaste: isDesktop && connected ? _pasteDesktop : null,
-                          hasDesktopClipboardAttachment:
-                              isDesktop && connected ? () => ref.read(desktopClipboardProvider).hasAttachment() : null,
+                          hasDesktopClipboardAttachment: isDesktop && connected
+                              ? () => ref.read(desktopClipboardProvider).hasAttachment()
+                              : null,
                           onStop: _stop,
                           hasAttachments: _drafts.isNotEmpty,
                           leading: TextFieldTapRegion(

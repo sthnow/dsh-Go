@@ -17,6 +17,7 @@ import 'attachment_files_ohos.dart';
 import 'connection_state.dart';
 import 'hosts_state.dart';
 import 'read_list_identity.dart' show readListConnection;
+import 'sessions_state.dart' show sessionDisplayScope;
 
 /// Something picked in the composer and not sent yet.
 ///
@@ -566,11 +567,14 @@ void _evictSessionThumbnails(Uint8List bytes) {
 final sessionImageProvider = FutureProvider.autoDispose.family<Uint8List, (String, ImageAttachment)>((ref, key) async {
   final (sessionId, attachment) = key;
   final host = ref.watch(activeHostProvider);
-  final client = ref.watch(
-    activeConnectionProvider.select(
-      (c) => (host.isLocal || host.isThisComputer ? c.value : readListConnection(c, host))?.client,
-    ),
-  );
+  final (scope: hostKey, :preview) = sessionDisplayScope(ref, sessionId);
+  final client = preview
+      ? null
+      : ref.watch(
+          activeConnectionProvider.select(
+            (c) => (host.isLocal || host.isThisComputer ? c.value : readListConnection(c, host))?.client,
+          ),
+        );
   // Scrolling a bubble out and back shouldn't refetch; let it go a bit later.
   final link = ref.keepAlive();
   Timer? release;
@@ -579,7 +583,6 @@ final sessionImageProvider = FutureProvider.autoDispose.family<Uint8List, (Strin
   ref.onDispose(() => release?.cancel());
   // A picture already on this phone opens without a round trip.
   final cache = ref.watch(remoteDataCacheProvider);
-  final hostKey = ref.watch(remoteCacheScopeProvider);
   final cacheKey = '$sessionId/${attachment.attachmentId}';
   final cached = await cache.readAttachment(hostKey, cacheKey, sessionId: sessionId);
   final Uint8List bytes;

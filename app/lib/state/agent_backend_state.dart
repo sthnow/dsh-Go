@@ -96,9 +96,7 @@ class StartupAgentController extends Notifier<String?> {
   }
 }
 
-final startupAgentProvider = NotifierProvider<StartupAgentController, String?>(
-  StartupAgentController.new,
-);
+final startupAgentProvider = NotifierProvider<StartupAgentController, String?>(StartupAgentController.new);
 
 /// The agent engine the chat uses on the active Host: null is DSH itself,
 /// else an external backend id (`claude`, `codex`, `acp:agy`…). Kept per Host.
@@ -151,6 +149,9 @@ class AgentBackendChoiceController extends Notifier<String?> {
   final Set<String> _appliedStartupKeys = {};
   String _key = '';
   int _seq = 0;
+  Future<void> _ready = Future<void>.value();
+
+  Future<void> get ready => _ready;
 
   @override
   String? build() {
@@ -160,6 +161,7 @@ class AgentBackendChoiceController extends Notifier<String?> {
     _key = key;
     final applyStartup = _appliedStartupKeys.add(startupKey);
     if (_preloadedHosts.contains(host)) {
+      _ready = Future<void>.value();
       final lastUsed = _initialChoices[key];
       final startup = applyStartup ? _initialStartups[startupKey] : null;
       final resolved = applyStartup ? resolveInitialChoice(startup: startup, lastUsed: lastUsed) : lastUsed;
@@ -168,7 +170,7 @@ class AgentBackendChoiceController extends Notifier<String?> {
       }
       return resolved;
     }
-    unawaited(_load(key, startupKey, applyStartup, ++_seq));
+    _ready = _load(key, startupKey, applyStartup, ++_seq);
     return null;
   }
 
@@ -191,9 +193,7 @@ class AgentBackendChoiceController extends Notifier<String?> {
       final cleanLast = (lastUsed == null || lastUsed.isEmpty) ? null : lastUsed;
       final rawStartup = applyStartup ? prefs.getString(startupKey) : null;
       final cleanStartup = (rawStartup == null || rawStartup.isEmpty) ? null : rawStartup;
-      final resolved = applyStartup
-          ? resolveInitialChoice(startup: cleanStartup, lastUsed: cleanLast)
-          : cleanLast;
+      final resolved = applyStartup ? resolveInitialChoice(startup: cleanStartup, lastUsed: cleanLast) : cleanLast;
       if (cleanStartup != null && resolved != cleanLast) {
         await _persistLastUsed(key, resolved);
       }
@@ -263,9 +263,7 @@ final activeHostHasNativeDshProvider = Provider<bool>((ref) {
     }
     return hostHasNativeDsh(connectionHasDsh: ref.watch(dshPresenceProvider).value?.installed);
   }
-  return hostHasNativeDsh(
-    connectionHasDsh: ref.watch(activeConnectionProvider.select((c) => c.value?.hasDsh)),
-  );
+  return hostHasNativeDsh(connectionHasDsh: ref.watch(activeConnectionProvider.select((c) => c.value?.hasDsh)));
 });
 
 /// The external backend the chat shows, when one is chosen (or automatically picked on an
@@ -475,6 +473,7 @@ class AgentChatController extends Notifier<AgentChatView> {
 
   final _transcript = AgentTranscript();
   final _toasts = StreamController<String>.broadcast();
+
   /// Coalescing window for pure streaming deltas, matching [ChatController].
   static const _streamBatchWindow = Duration(milliseconds: 32);
 

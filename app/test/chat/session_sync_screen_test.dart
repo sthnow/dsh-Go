@@ -10,8 +10,11 @@ import 'package:dsh_app/state/features_state.dart';
 import 'package:dsh_app/state/header_schedule_state.dart';
 import 'package:dsh_app/state/plugins_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/read_list_identity.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
+import 'package:dsh_app/ui/chat/widgets/read_only_bar.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
@@ -99,6 +102,24 @@ Future<void> _close(WidgetTester tester, SyncHarness h) async {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('a warm preview has no composer or session actions', (tester) async {
+    final h = await _start(tester, runtime: _RuntimeSpy());
+    try {
+      h.container.read(warmSessionPreviewProvider.notifier).select((
+        id: 'S',
+        owner: const ReadListIdentity('test'),
+        scope: '',
+      ));
+      await pumpFrames(tester);
+      expect(find.byType(ReadOnlyBar), findsOneWidget);
+      expect(find.byType(Composer), findsNothing);
+      expect(_writes(h), isEmpty);
+    } finally {
+      await _close(tester, h);
+    }
+  });
+
   for (final scenario in [
     (phase: 'terminal-follow-error', input: 'button'),
     (phase: 'new-mux-ready-snapshot-held', input: 'button'),

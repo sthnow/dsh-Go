@@ -58,10 +58,14 @@ class _Host extends FakeWorkspaceHost {
   }
 
   Completer<void>? hold;
+  DshException? failure;
 
   @override
   Future<RpcResult> call(String endpoint, Map<String, Object?> args, {Duration? timeout}) async {
-    if (endpoint == 'session/list') await hold?.future;
+    if (endpoint == 'session/list') {
+      await hold?.future;
+      if (failure case final error?) throw error;
+    }
     return super.call(endpoint, args, timeout: timeout);
   }
 }
@@ -70,21 +74,28 @@ Future<ProviderContainer> _twoHosts(_Host a, _Host b, {List<ChatTarget?>? viewed
   await _seed();
   final backend = FakeRelayBackend(
     user: const RelayUser(id: 'phone', displayName: 'owner', accountId: 'owner'),
-    hosts: [for (final h in [_remote, _other]) RelayHost(id: h.id, name: h.id, online: true, fingerprint: h.id)],
+    hosts: [
+      for (final h in [_remote, _other]) RelayHost(id: h.id, name: h.id, online: true, fingerprint: h.id),
+    ],
   );
   final clients = {_remote: DshClient.withCarrier(a), _other: DshClient.withCarrier(b)};
   for (final client in clients.values) {
     addTearDown(client.close);
     await client.mux.ready();
   }
-  final c = ProviderContainer(overrides: [
-    relayBackendProvider.overrideWithValue(backend),
-    activeConnectionProvider.overrideWith((ref) {
-      final host = ref.watch(activeHostProvider);
-      final client = clients[host];
-      return AsyncData(client == null ? null : HostConnection(client: client, isLocal: false, kind: host.kind, hostId: host.id));
-    }),
-  ]);
+  final c = ProviderContainer(
+    retry: (_, _) => null,
+    overrides: [
+      relayBackendProvider.overrideWithValue(backend),
+      activeConnectionProvider.overrideWith((ref) {
+        final host = ref.watch(activeHostProvider);
+        final client = clients[host];
+        return AsyncData(
+          client == null ? null : HostConnection(client: client, isLocal: false, kind: host.kind, hostId: host.id),
+        );
+      }),
+    ],
+  );
   addTearDown(c.dispose);
   c.listen(viewedChatProvider, (_, next) => viewed?.add(next), fireImmediately: true);
   c.listen(sessionsProvider, (_, _) {});
@@ -110,9 +121,10 @@ void main() {
       await _settle(c);
       expect(c.read(viewedChatProvider), (host: host, sessionId: id));
     }
-    expect(viewed.whereType<ChatTarget>(), everyElement(anyOf(
-      (host: _remote, sessionId: 'mac-chat'), (host: _other, sessionId: 'pc-chat'),
-    )));
+    expect(
+      viewed.whereType<ChatTarget>(),
+      everyElement(anyOf((host: _remote, sessionId: 'mac-chat'), (host: _other, sessionId: 'pc-chat'))),
+    );
   });
 
   test('a late list cannot replace a deliberate new chat or a later host selection', () async {
@@ -123,7 +135,7 @@ void main() {
     hosts.select(_remote);
     await _settle(c);
     expect(c.read(sessionsProvider).isLoading, isTrue);
-    expect(c.read(currentSessionProvider), isNull);
+    expect(c.read(currentSessionProvider), 'mac-chat');
     c.read(currentSessionProvider.notifier).select(null);
     a.hold!.complete();
     await c.read(sessionsProvider.future);
@@ -143,12 +155,51 @@ void main() {
     final a = _Host('mac-chat');
     final c = await _twoHosts(a, _Host('pc-chat'));
     a.sessions.clear();
+    a.hold = Completer<void>();
     c.read(activeHostProvider.notifier).select(_remote);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), 'mac-chat');
+    a.hold!.complete();
     await c.read(sessionsProvider.future);
     await _settle(c);
     expect(c.read(currentSessionProvider), isNull);
     a.seedSession('mac-chat', 'replacement', DateTime.utc(2026));
     await c.read(sessionsProvider.notifier).refresh();
+    await _settle(c);
+    expect(c.read(currentSessionProvider), isNull);
+  });
+
+  test('the same session chosen explicitly is not cleared by the older warm return', () async {
+    final a = _Host('mac-chat');
+    final c = await _twoHosts(a, _Host('pc-chat'));
+    a.hold = Completer<void>();
+    a.sessions.clear();
+    c.read(activeHostProvider.notifier).select(_remote);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), 'mac-chat');
+    c.read(currentSessionProvider.notifier).select('mac-chat');
+    a.hold!.complete();
+    await c.read(sessionsProvider.future);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), 'mac-chat');
+  });
+
+  test('a rejected list retires a preview, whereas a transport error keeps it read-only', () async {
+    final a = _Host('mac-chat');
+    final c = await _twoHosts(a, _Host('pc-chat'));
+    a.hold = Completer<void>();
+    a.failure = const DshTransportException('offline');
+    c.read(activeHostProvider.notifier).select(_remote);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), 'mac-chat');
+    a.hold!.complete();
+    await expectLater(c.read(sessionsProvider.future), throwsA(isA<DshTransportException>()));
+    await _settle(c);
+    expect(c.read(currentSessionProvider), 'mac-chat');
+
+    a.failure = const DshHttpException(403, 'not allowed');
+    c.invalidate(sessionsProvider);
+    await expectLater(c.read(sessionsProvider.future), throwsA(isA<DshHttpException>()));
     await _settle(c);
     expect(c.read(currentSessionProvider), isNull);
   });
@@ -160,6 +211,26 @@ void main() {
     c.invalidate(relayAccountProvider);
     await c.read(relayAccountProvider.future);
     c.read(activeHostProvider.notifier).select(_remote);
+    await c.read(sessionsProvider.future);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), isNull);
+  });
+
+  test('an account change during a held list retires the already visible preview', () async {
+    final a = _Host('mac-chat');
+    final c = await _twoHosts(a, _Host('pc-chat'));
+    a.hold = Completer<void>();
+    c.read(activeHostProvider.notifier).select(_remote);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), 'mac-chat');
+
+    final relay = c.read(relayBackendProvider) as FakeRelayBackend;
+    relay.user = const RelayUser(id: 'phone', displayName: 'another', accountId: 'another');
+    c.invalidate(relayAccountProvider);
+    await c.read(relayAccountProvider.future);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), isNull);
+    a.hold!.complete();
     await c.read(sessionsProvider.future);
     await _settle(c);
     expect(c.read(currentSessionProvider), isNull);

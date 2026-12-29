@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../companion/companion_state.dart';
 import '../runtime/runtime_state.dart';
 import '../remote/cache/remote_data_cache.dart';
+import '../remote/link_status.dart' show isCacheAccessRejected;
 import 'agent_backend_state.dart' show agentBackendChoiceProvider;
 import 'connection_state.dart';
 import 'hosts_state.dart';
@@ -19,6 +20,9 @@ import 'read_list_identity.dart';
 import 'reply_versions_state.dart';
 import 'settings_state.dart';
 import 'workspaces_state.dart';
+
+bool _sessionListAccessRejected(Object? error) =>
+    error is DshHttpException && (error.isUnauthorized || error.isForbidden);
 
 /// Default working directory for sessions created on the phone.
 String get localWorkspaceDir => LocalPaths.workspace;
@@ -736,7 +740,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
       // A failed background refresh keeps the list it had.
       if (r.mounted && seq == _loadSeq) {
         if (activity != null) cache.finishRefresh(ReadListKind.sessions, activity, failed: true);
-        if (!state.hasValue) state = AsyncError(error, stack);
+        if (!state.hasValue || _sessionListAccessRejected(error)) state = AsyncError(error, stack);
       }
     }
   }
@@ -1120,6 +1124,30 @@ final pendingSessionFolderProvider = NotifierProvider<PendingSessionFolderContro
   PendingSessionFolderController.new,
 );
 
+typedef WarmSessionPreview = ({String id, ReadListIdentity owner, String scope});
+
+class WarmSessionPreviewController extends Notifier<WarmSessionPreview?> {
+  @override
+  WarmSessionPreview? build() => null;
+
+  void select(WarmSessionPreview? preview) => state = preview;
+}
+
+/// A restored selection may display its cache, but may not open a live chat
+/// until the current host has confirmed that the conversation is still there.
+final warmSessionPreviewProvider = NotifierProvider<WarmSessionPreviewController, WarmSessionPreview?>(
+  WarmSessionPreviewController.new,
+);
+
+/// Also check ownership at the point of display: it can change before the
+/// deferred selection observer has had a chance to dismiss the preview.
+({String scope, bool preview}) sessionDisplayScope(Ref ref, String sessionId) {
+  final pending = ref.watch(warmSessionPreviewProvider.select((p) => p?.id == sessionId ? p : null));
+  final scope = ref.watch(remoteCacheScopeProvider);
+  final allowed = pending == null || pending.scope == scope && pending.owner == ref.watch(readListIdentityProvider);
+  return (scope: allowed ? scope : '', preview: pending != null);
+}
+
 /// The session shown in the chat screen; null means "new chat".
 class CurrentSessionController extends Notifier<String?> {
   static const _key = 'last_session_id';
@@ -1135,9 +1163,9 @@ class CurrentSessionController extends Notifier<String?> {
   /// from a share or a launcher shortcut on a cold start): that choice stands.
   bool _touched = false;
 
-  // Warm returns are independent of the single cold-start preference. Keep
-  // only the ID and the verified owner, never a client or a transcript.
-  final _last = <HostRef, ({String id, ReadListIdentity owner})>{};
+  // Warm returns are independent of the single cold-start preference. Reuse
+  // the existing cache scope; this map never owns a client or a transcript.
+  final _last = <HostRef, WarmSessionPreview>{};
   int? _returnRevision;
   void Function()? _stopReturn;
 
@@ -1156,7 +1184,8 @@ class CurrentSessionController extends Notifier<String?> {
 
   void forgetHosts(bool Function(HostRef host) gone) {
     _last.removeWhere((host, _) => gone(host));
-    if (_returnRevision != null && gone(ref.read(activeHostProvider))) _cancelReturn();
+    final host = ref.read(activeHostProvider);
+    if (_returnRevision != null && gone(host)) _forgetReturn(host);
   }
 
   int leaveHost() {
@@ -1166,7 +1195,7 @@ class CurrentSessionController extends Notifier<String?> {
     // A cold restore or a notification can precede the first live connection.
     final host = ref.read(activeHostProvider);
     if (state != null && !_last.containsKey(host)) _remember(host, state);
-    state = null;
+    _preview(null);
     return revision;
   }
 
@@ -1176,10 +1205,20 @@ class CurrentSessionController extends Notifier<String?> {
     unawaited(_persist(host, null));
     if (!_last.containsKey(host)) return;
     _returnRevision = revision;
-    // A temporary observer, not a dependency of currentSessionProvider:
-    // the list itself depends on the active host and its navigation state.
-    final list = ref.container.listen(sessionsProvider, (_, _) => _checkReturn());
-    _stopReturn = list.close;
+    // These are temporary observers, not dependencies of currentSessionProvider.
+    final listeners = [
+      ref.container.listen(sessionsProvider, (_, _) => _checkReturn()),
+      ref.container.listen(readListIdentityProvider, (_, _) => _checkReturn()),
+      ref.container.listen(remoteCacheScopeProvider, (_, _) => _checkReturn()),
+      ref.container.listen(remoteDataCacheProvider, (_, _) => _checkReturn()),
+      ref.container.listen(activeConnectionProvider, (_, _) => _checkReturn()),
+      ref.container.listen(agentBackendChoiceProvider, (_, _) => _checkReturn()),
+    ];
+    _stopReturn = () {
+      for (final listener in listeners) {
+        listener.close();
+      }
+    };
     _checkReturn();
   }
 
@@ -1189,31 +1228,70 @@ class CurrentSessionController extends Notifier<String?> {
     final r = ref;
     scheduleMicrotask(() async {
       if (!r.mounted || revision != _returnRevision || revision != _selectionRevision) return;
-      // The backend choice loads from the warm preferences cache on the first
-      // read for this host. Let that read land before claiming the chat.
-      r.read(agentBackendChoiceProvider);
-      await Future<void>.value();
+      // Local preferences can select another engine before any network reply.
+      await r.read(agentBackendChoiceProvider.notifier).ready;
       if (!r.mounted || revision != _returnRevision || revision != _selectionRevision) return;
       final host = r.read(activeHostProvider);
       final saved = _last[host];
       if (saved == null) return;
-      final list = r.read(sessionsProvider);
-      if (list.isLoading || list.hasError || !list.hasValue) return;
-      final live = r.read(readListLiveConnectionProvider);
       final owner = r.read(readListIdentityProvider);
-      if (live == null || owner == null) return;
-      final source = r.read(readListCacheProvider).origin(list.value);
-      if (source == null || !source.confirmed || !identical(source.client, live.client) || source.identity != owner) {
+      final scope = r.read(remoteCacheScopeProvider);
+      final connection = r.read(activeConnectionProvider);
+      final list = r.read(sessionsProvider);
+      final listError = list.asError?.error;
+      if (isCacheAccessRejected(connection.error) ||
+          readListConnection(connection, host)?.client.mux.state == DshConnectionState.unauthorized ||
+          _sessionListAccessRejected(listError) ||
+          owner != null && owner != saved.owner ||
+          scope.isNotEmpty && saved.scope.isNotEmpty && scope != saved.scope) {
+        _forgetReturn(host);
         return;
       }
-      _cancelReturn();
-      if (saved.owner != owner || !list.value!.any((s) => s.sessionId == saved.id)) {
-        _last.remove(host);
+      if (r.read(agentBackendChoiceProvider) != null) {
+        _cancelReturn();
+        _preview(null);
         return;
       }
-      // An external agent has its own per-host selection. Do not switch engines.
-      if (r.read(agentBackendChoiceProvider) == null) select(saved.id);
+      final live = r.read(readListLiveConnectionProvider);
+      final cache = r.read(readListCacheProvider);
+      final source = cache.origin(list.value);
+      if (owner != null &&
+          live != null &&
+          !list.isLoading &&
+          !list.hasError &&
+          source != null &&
+          source.confirmed &&
+          identical(source.client, live.client) &&
+          source.identity == owner) {
+        if (list.value!.any((s) => s.sessionId == saved.id)) {
+          select(saved.id);
+        } else {
+          _forgetReturn(host);
+        }
+        return;
+      }
+      // A missing live source is not a deletion. Its old rows are never used
+      // as validation, but the separately owned cache can still paint the chat.
+      _preview(
+        owner == saved.owner && scope.isNotEmpty && scope == saved.scope && r.read(remoteDataCacheProvider).enabled
+            ? saved
+            : null,
+      );
     });
+  }
+
+  void _preview(WarmSessionPreview? preview) {
+    final revision = _selectionRevision;
+    if (preview == null) state = null;
+    if (_selectionRevision != revision) return;
+    ref.read(warmSessionPreviewProvider.notifier).select(preview);
+    if (preview != null && _returnRevision == revision && _selectionRevision == revision) state = preview.id;
+  }
+
+  void _forgetReturn(HostRef host) {
+    _cancelReturn();
+    _last.remove(host);
+    _preview(null);
   }
 
   void _remember(HostRef host, String? id) {
@@ -1221,7 +1299,7 @@ class CurrentSessionController extends Notifier<String?> {
     if (id == null || host.isLocal || host.isThisComputer || !ref.exists(activeConnectionProvider)) return;
     if (ref.read(readListLiveConnectionProvider) == null) return;
     final owner = ref.read(readListIdentityProvider);
-    if (owner != null) _last[host] = (id: id, owner: owner);
+    if (owner != null) _last[host] = (id: id, owner: owner, scope: ref.read(remoteCacheScopeProvider));
   }
 
   /// Reopens the conversation that was open when the app was last closed.
@@ -1254,13 +1332,15 @@ class CurrentSessionController extends Notifier<String?> {
   }
 
   void select(String? sessionId) {
-    _selectionRevision++;
+    final revision = ++_selectionRevision;
     _touched = true;
     _cancelReturn();
     final host = ref.read(activeHostProvider);
     _remember(host, sessionId);
     ref.read(pendingSessionFolderProvider.notifier).select(null);
     state = sessionId;
+    if (_selectionRevision != revision) return;
+    ref.read(warmSessionPreviewProvider.notifier).select(null);
     if (sessionId != null) unawaited(ref.read(replyVersionsProvider.notifier).select(host, sessionId));
     unawaited(_persist(host, sessionId));
   }
