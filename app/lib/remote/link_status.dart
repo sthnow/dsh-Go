@@ -171,6 +171,7 @@ class RemoteNetworkStatus {
     this.localIpVersion,
     this.remoteIpVersion,
     this.iceProtocol,
+    this.privateTurn = false,
   });
   final RelayPath? path;
   final Duration? connectDuration;
@@ -178,6 +179,7 @@ class RemoteNetworkStatus {
   final NetworkIpVersion? localIpVersion;
   final NetworkIpVersion? remoteIpVersion;
   final NetworkIceProtocol? iceProtocol;
+  final bool privateTurn;
 
   /// A fixed code, never an arbitrary transport exception or candidate address.
   final String? fallbackReason;
@@ -193,6 +195,7 @@ class RemoteNetworkStatus {
           'turnUnavailable',
           'turnFailed',
           'turnTimeout',
+          'privateTurnUnavailable',
           'pathUnverified',
         }.contains(fallbackReason)
       ? fallbackReason

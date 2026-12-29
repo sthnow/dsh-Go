@@ -24641,6 +24641,24 @@ class L10nJa extends L10n {
   String get remoteConnectionSettings => '接続設定';
 
   @override
+  String get remotePrivateTurnPreference => '自前の中継を優先';
+
+  @override
+  String get remotePrivateTurnHint => '対応ホストのみで試し、失敗時は通常の経路に戻ります。次の接続から有効です。';
+
+  @override
+  String get remotePrivateTurnEdit => '自前の TURN を設定';
+
+  @override
+  String get remotePrivateTurnInvalid => '有効な TURN アドレスとユーザー名、パスワードを入力してください。';
+
+  @override
+  String get remotePrivateTurnPath => '自前の TURN';
+
+  @override
+  String get remotePrivateTurnFallback => '自前の TURN を使えなかったため、通常の経路に戻りました。';
+
+  @override
   String get remoteAutoConnectOnStartup => '前回使用したホストに自動接続';
 
   @override

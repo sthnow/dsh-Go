@@ -68,8 +68,11 @@ class WebRtcTransport implements LeaseAwareTransport {
     Duration timeout = const Duration(seconds: 8),
     Duration iceServersTimeout = const Duration(seconds: 10),
     bool relayOnly = false,
+    bool privateTurn = false,
   }) async {
-    final transport = WebRtcTransport._(control).._relayOnly = relayOnly;
+    final transport = WebRtcTransport._(control)
+      .._relayOnly = relayOnly || privateTurn
+      .._privateTurn = privateTurn;
     try {
       await transport._negotiate(connector, iceServers, timeout, iceServersTimeout);
       return transport;
@@ -94,6 +97,8 @@ class WebRtcTransport implements LeaseAwareTransport {
   Duration? _roundTripTime;
   RemotePeerNetworkInfo? _peerNetwork;
   bool _relayOnly = false;
+  bool _privateTurn = false;
+  bool _privateTurnAcknowledged = false;
   bool _answering = false;
   final RtcChunkCodec _outgoing = RtcChunkCodec();
   final RtcChunkCodec _incoming = RtcChunkCodec();
@@ -180,7 +185,8 @@ class WebRtcTransport implements LeaseAwareTransport {
     }
     const ceiling = Duration(seconds: 15);
     final serverTimeout = _control.webrtcFallbackTimeout;
-    final timeout = serverTimeout == null ? localTimeout : (serverTimeout > ceiling ? ceiling : serverTimeout);
+    final serverBudget = serverTimeout == null ? localTimeout : (serverTimeout > ceiling ? ceiling : serverTimeout);
+    final timeout = _privateTurn && localTimeout < serverBudget ? localTimeout : serverBudget;
     final RemotePeerConnection peer;
     try {
       // The deadline includes native creation and offer generation: either
@@ -201,6 +207,9 @@ class WebRtcTransport implements LeaseAwareTransport {
       throw WebRtcUnavailable('No DataChannel within ${timeout.inMilliseconds} ms.', timedOut: true);
     }
     _check();
+    if (_privateTurn && !_privateTurnAcknowledged) {
+      throw const WebRtcUnavailable('The Host did not accept private TURN.');
+    }
     final path = await _selectedPath(peer);
     _check();
     _actualMode = path;
@@ -269,7 +278,9 @@ class WebRtcTransport implements LeaseAwareTransport {
     _check();
     final offer = await peer.createOffer(remoteDataChannelLabel);
     _check();
-    _control.sendSignal('signal.offer', {'sdp': _relayOnly ? offer : _withoutRelayCandidates(offer)});
+    _control.sendSignal('signal.offer', {
+      'sdp': _privateTurn ? _markPrivateTurn(offer) : (_relayOnly ? offer : _withoutRelayCandidates(offer)),
+    });
     final early = _earlyCandidates!;
     _earlyCandidates = null;
     for (final candidate in early) {
@@ -335,7 +346,20 @@ class WebRtcTransport implements LeaseAwareTransport {
       case 'signal.answer':
         if (_answered || _answering) return;
         _answering = true;
-        final answer = p['sdp']! as String;
+        var answer = p['sdp']! as String;
+        if (_privateTurn) {
+          final markers = _privateTurnLine.allMatches(answer);
+          final media = _mediaLine.firstMatch(answer);
+          if (markers.length != 1 || media == null || markers.first.start >= media.start) {
+            final opening = _opening;
+            if (opening != null && !opening.isCompleted) {
+              opening.completeError(const WebRtcUnavailable('The Host did not accept private TURN.'));
+            }
+            return;
+          }
+          _privateTurnAcknowledged = true;
+          answer = answer.replaceFirst(_privateTurnLine, '');
+        }
         unawaited(_applyAnswer(peer, _relayOnly ? answer : _withoutRelayCandidates(answer)));
       case 'signal.ice':
         final candidate = asMap(p['candidate'])!;
@@ -353,6 +377,17 @@ class WebRtcTransport implements LeaseAwareTransport {
 
   static bool _isRelayCandidate(JsonMap candidate) =>
       RegExp(r'(?:^|\s)typ\s+relay(?:\s|$)', caseSensitive: false).hasMatch('${candidate['candidate'] ?? ''}');
+
+  static const _privateTurnAttribute = 'a=x-dsh-private-turn:1';
+  static final _privateTurnLine = RegExp('^$_privateTurnAttribute\\r?\\n', multiLine: true);
+  static final _mediaLine = RegExp(r'^m=', multiLine: true);
+
+  static String _markPrivateTurn(String sdp) {
+    final media = _mediaLine.firstMatch(sdp);
+    if (media == null) throw const WebRtcUnavailable('The private TURN offer has no media section.');
+    final eol = sdp.contains('\r\n') ? '\r\n' : '\n';
+    return sdp.replaceRange(media.start, media.start, '$_privateTurnAttribute$eol');
+  }
 
   static String _withoutRelayCandidates(String sdp) => sdp
       .split('\n')

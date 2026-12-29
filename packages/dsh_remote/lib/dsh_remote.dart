@@ -55,6 +55,7 @@ export 'src/protocol/messages.dart' show RemoteMessage, SecureMessageCodec, maxS
 export 'src/server/server_api.dart';
 export 'src/state.dart';
 export 'src/transport/peer_connection.dart';
+export 'src/transport/private_turn.dart' show RemotePrivateTurn;
 export 'src/transport/relay_transport.dart';
 export 'src/transport/transport.dart';
 export 'src/transport/webrtc_transport.dart';

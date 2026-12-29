@@ -1079,6 +1079,8 @@ class FakeRemoteHost {
   /// Candidates the Host received, by connection id, and offers in order.
   final Map<String, int> rtcCandidates = {};
   String rtcAnswerSdp = 'v=0 fake-answer';
+  bool acknowledgePrivateTurn = false;
+  final offerSdps = <String>[];
   final List<Map<String, Object?>> extraRtcCandidates = [];
   final List<String> rtcOffers = [];
 
@@ -1231,8 +1233,11 @@ class FakeRemoteHost {
         final connection = connections[p['connectionId']];
         if (connection == null || !webrtc || connection.rtc != null || connection.selected) return;
         rtcOffers.add(connection.connectionId);
+        final sdp = p['sdp']! as String;
+        offerSdps.add(sdp);
+        final marker = RegExp(r'^a=x-dsh-private-turn:1\r?\n', multiLine: true);
         final rtc = rtcNetwork!.answer(
-          p['sdp']! as String,
+          sdp.replaceAll(marker, ''),
           onMessage: (data) => unawaited(_receiveRtc(connection, data)),
           onOpen: () => _sendControl('transport.selected', {
             'connectionId': connection.connectionId,
@@ -1245,7 +1250,9 @@ class FakeRemoteHost {
         _sendControl('signal.answer', {
           'connectionId': connection.connectionId,
           'targetDeviceId': connection.clientId,
-          'sdp': rtcAnswerSdp,
+          'sdp': acknowledgePrivateTurn && marker.hasMatch(sdp)
+              ? '$rtcAnswerSdp\r\na=x-dsh-private-turn:1\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'
+              : rtcAnswerSdp,
         });
         _sendControl('signal.ice', {
           'connectionId': connection.connectionId,

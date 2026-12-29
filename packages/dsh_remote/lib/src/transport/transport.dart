@@ -49,6 +49,7 @@ enum RemoteNetworkFallbackReason {
   turnUnavailable,
   turnFailed,
   turnTimeout,
+  privateTurnUnavailable,
   pathUnverified,
 }
 
@@ -63,6 +64,7 @@ class RemoteNetworkDiagnostics {
     this.roundTripTime,
     this.fallbackReason,
     this.peerNetwork,
+    this.privateTurn = false,
   });
 
   final RemoteTransportMode? transportMode;
@@ -71,6 +73,7 @@ class RemoteNetworkDiagnostics {
   final Duration? roundTripTime;
   final RemoteNetworkFallbackReason? fallbackReason;
   final RemotePeerNetworkInfo? peerNetwork;
+  final bool privateTurn;
   final DateTime observedAt;
 }
 

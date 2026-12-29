@@ -44957,6 +44957,42 @@ abstract class L10n {
   /// **'连接设置'**
   String get remoteConnectionSettings;
 
+  /// No description provided for @remotePrivateTurnPreference.
+  ///
+  /// In zh, this message translates to:
+  /// **'优先使用自建中转'**
+  String get remotePrivateTurnPreference;
+
+  /// No description provided for @remotePrivateTurnHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'仅在支持的主机上尝试，失败自动使用原线路。下次连接时生效。'**
+  String get remotePrivateTurnHint;
+
+  /// No description provided for @remotePrivateTurnEdit.
+  ///
+  /// In zh, this message translates to:
+  /// **'设置自建 TURN'**
+  String get remotePrivateTurnEdit;
+
+  /// No description provided for @remotePrivateTurnInvalid.
+  ///
+  /// In zh, this message translates to:
+  /// **'请填写有效的 TURN 地址、用户名和密码。'**
+  String get remotePrivateTurnInvalid;
+
+  /// No description provided for @remotePrivateTurnPath.
+  ///
+  /// In zh, this message translates to:
+  /// **'自建 TURN'**
+  String get remotePrivateTurnPath;
+
+  /// No description provided for @remotePrivateTurnFallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'自建中转暂不可用，已尝试原线路。'**
+  String get remotePrivateTurnFallback;
+
   /// No description provided for @remoteAutoConnectOnStartup.
   ///
   /// In zh, this message translates to:

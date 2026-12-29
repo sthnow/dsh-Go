@@ -11,6 +11,7 @@ import '../../remote/relay/relay_backend.dart';
 import '../../runtime/local_footprint.dart';
 import '../../runtime/runtime_state.dart';
 import '../../state/account_api.dart' show AccountProfile;
+import '../../state/android_features.dart' show webRtcAvailableProvider;
 import '../../state/app_info.dart';
 import '../../state/connection_state.dart';
 import '../../state/device_hub_state.dart';
@@ -33,6 +34,7 @@ import 'host_status.dart';
 import 'link_progress.dart';
 import 'network_details_sheet.dart';
 import 'pairing_page.dart';
+import 'private_turn_tile.dart';
 import 'relay_credit.dart';
 import 'relay_login_sheet.dart';
 import 'ssh_host_form.dart';
@@ -298,6 +300,7 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
               value: ref.watch(remoteCompactHistoryProvider),
               onChanged: (value) => unawaited(ref.read(remoteCompactHistoryProvider.notifier).set(value)),
             ),
+            if (ref.watch(webRtcAvailableProvider)) const PrivateTurnTile(),
           ],
         ),
         SettingsSection(

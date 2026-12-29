@@ -91,8 +91,8 @@ class _RemoteNetworkDetailsSheetState extends ConsumerState<RemoteNetworkDetails
             Padding(
               padding: const EdgeInsets.fromLTRB(kSheetGutter, 0, kSheetGutter, 12),
               child: Text(
-                relay
-                    ? '${ohos ? l10n.harmonyNetworkRelayOnly : l10n.remoteNetworkAutomatic}\n${l10n.remoteNetworkSnapshotHint}'
+                 relay
+                     ? '${ohos ? l10n.harmonyNetworkRelayOnly : l10n.remoteNetworkAutomatic}\n${l10n.remoteNetworkSnapshotHint}'
                     : l10n.hostDetailsSshNetworkHint,
                 style: TextStyle(color: colors.textTertiary),
               ),
@@ -106,6 +106,8 @@ class _RemoteNetworkDetailsSheetState extends ConsumerState<RemoteNetworkDetails
                   label: l10n.remoteNetworkCurrentPath,
                   value: connected && widget.host.kind == HostKind.ssh
                       ? 'SSH'
+                      : network?.privateTurn == true
+                      ? l10n.remotePrivateTurnPath
                       : path?.label ?? l10n.remoteNetworkUnknownPath,
                 ),
                 _NetworkValue(label: l10n.remoteNetworkConnectDuration, value: timing(network?.connectDuration)),
@@ -187,6 +189,7 @@ String _fallbackLabel(L10n l10n, String code, {required bool ohos}) => switch (c
   'turnUnavailable' => l10n.remoteNetworkFallbackTurnUnavailable,
   'turnFailed' => l10n.remoteNetworkFallbackTurnFailed,
   'turnTimeout' => l10n.remoteNetworkFallbackTurnTimeout,
+  'privateTurnUnavailable' => l10n.remotePrivateTurnFallback,
   'pathUnverified' => l10n.remoteNetworkFallbackPathUnverified,
   _ => l10n.remoteNetworkFallbackUnknown,
 };

@@ -20,6 +20,7 @@ import '../pairing/device_pairing.dart';
 import '../server/server_api.dart';
 import '../state.dart';
 import '../transport/peer_connection.dart';
+import '../transport/private_turn.dart';
 import '../transport/relay_transport.dart';
 import '../transport/transport.dart';
 import '../transport/webrtc_transport.dart';
@@ -418,6 +419,9 @@ class RemoteAccount {
   /// ICE pair. Exceptions or a stalled hint retain automatic defaults.
   Future<List<RemoteTransportMode>> Function()? preferredTransports;
 
+  /// Local, opt-in credentials for a private TURN candidate.
+  Future<RemotePrivateTurn?> Function()? loadPrivateTurn;
+
   /// Payload-free fallback code ([RemoteNetworkFallbackReason.name]), never
   /// raw native exception text, SDP or candidate addresses.
   void Function(String reason)? onDirectFallback;
@@ -457,6 +461,7 @@ class RemoteAccount {
   bool _closed = false;
   final Map<String, DateTime> _directCooldown = {};
   final Map<String, DateTime> _turnCooldown = {};
+  final Map<String, DateTime> _privateTurnCooldown = {};
   final Map<String, String> _networkHints = {};
   final StreamController<RemoteConnectionState> _connectionStates = StreamController.broadcast();
 
@@ -1392,11 +1397,11 @@ class RemoteAccount {
         });
     _TransportSelection selection;
     try {
-      selection = await _connectTransport(token, route, isCancelled);
+      selection = await _connectTransport(token, route, peer, isCancelled);
     } on RemoteTransportException catch (error) {
       if (error.code != 'AUTH_INVALID' && error.code != 'TOKEN_EXPIRED') rethrow;
       token = await accessToken(forceRefresh: true);
-      selection = await _connectTransport(token, route, isCancelled);
+      selection = await _connectTransport(token, route, peer, isCancelled);
     }
     final transport = selection.transport;
     if (isCancelled()) {
@@ -1424,6 +1429,10 @@ class RemoteAccount {
       rpc.done.then((reason) {
         if (!reason.retryable || isCancelled() || !route.isCurrent || route.migrated) return;
         final until = DateTime.now().add(const Duration(seconds: 45));
+        if (selection.privateTurn) {
+          _privateTurnCooldown[host.id] = until;
+          return;
+        }
         switch (transport is WebRtcTransport ? transport.actualMode ?? transport.mode : transport.mode) {
           case RemoteTransportMode.lan || RemoteTransportMode.p2p:
             _directCooldown[host.id] = until;
@@ -1523,6 +1532,7 @@ class RemoteAccount {
         connectionDuration: setup.elapsed,
         roundTripTime: transport is WebRtcTransport ? transport.roundTripTime : null,
         peerNetwork: transport is WebRtcTransport ? transport.peerNetwork : null,
+        privateTurn: selection.privateTurn && transport is WebRtcTransport && transport.actualMode == RemoteTransportMode.turn,
         fallbackReason:
             selection.fallbackReason ??
             (transport is WebRtcTransport && transport.actualMode == null
@@ -1582,11 +1592,79 @@ class RemoteAccount {
     }
   }
 
+  Future<_TransportSelection> _connectTransport(
+    String token,
+    _GatewayRoute route,
+    AuthorizedPeer peer,
+    bool Function() isCancelled,
+  ) async {
+    final connector = peerConnector;
+    final load = loadPrivateTurn;
+    // The authorized device descriptor is only a hint; it cannot change the
+    // pinned key or the credential source. The Host must acknowledge the offer.
+    if (connector == null || load == null || !_advertisesPrivateTurn(peer.clientVersion)) {
+      return _connectAutomatic(token, route, isCancelled);
+    }
+    RemotePrivateTurn? config;
+    try {
+      config = await load().timeout(const Duration(seconds: 1));
+    } on Object {
+      // The optional local configuration is unavailable; use normal routing.
+    }
+    if (config == null) return _connectAutomatic(token, route, isCancelled);
+    final ice = config.iceServer;
+    final hostId = route.hostId;
+    if (_privateTurnCooldown[hostId]?.isAfter(DateTime.now()) != true) {
+      RelayTransport? control;
+      var selected = false;
+      try {
+        control = await _connectRelay(
+          token,
+          route,
+          direct: true,
+          preferred: const [RemoteTransportMode.turn, RemoteTransportMode.relay],
+          isCancelled: isCancelled,
+        );
+        if (control.directTransports.contains('turn')) {
+          final rtc = await WebRtcTransport.negotiate(
+            control: control,
+            connector: connector,
+            iceServers: (_) async => [ice],
+            timeout: const Duration(seconds: 3),
+            privateTurn: true,
+          );
+          selected = true;
+          return _TransportSelection(rtc, null, privateTurn: true);
+        }
+      } on WebRtcUnavailable {
+        // A rejected private offer owns this tunnel; reconnect before trying
+        // the original path. An authorization/protocol refusal still surfaces.
+      } on RemoteTransportException catch (error) {
+        if (!error.retryable || error.code != 'CONNECTION_FAILED') rethrow;
+      } finally {
+        if (!selected) await control?.close();
+      }
+      if (!isCancelled()) {
+        _privateTurnCooldown[hostId] = DateTime.now().add(const Duration(seconds: 45));
+        _notifyFallback(RemoteNetworkFallbackReason.privateTurnUnavailable);
+      }
+    }
+    final normal = await _connectAutomatic(token, route, isCancelled);
+    return _TransportSelection(normal.transport, RemoteNetworkFallbackReason.privateTurnUnavailable);
+  }
+
+  static bool _advertisesPrivateTurn(String? version) {
+    final parts = version?.split('+');
+    if (parts == null || parts.length != 2) return false;
+    final hint = parts[1];
+    return hint == 'private.turn.v1' || hint.endsWith('.private.turn.v1');
+  }
+
   /// Tries LAN/P2P, then TURN on a fresh tunnel (the Host accepts one offer per
   /// tunnel). An unopened RTC failure can select Relay on that same tunnel.
   /// Noise starts only after selection. Recent failures skip the bad path
   /// for 45 seconds; a changed native network hint clears that cooldown.
-  Future<_TransportSelection> _connectTransport(String token, _GatewayRoute route, bool Function() isCancelled) async {
+  Future<_TransportSelection> _connectAutomatic(String token, _GatewayRoute route, bool Function() isCancelled) async {
     final hostId = route.hostId;
     final connector = peerConnector;
     if (connector == null) {
@@ -1861,7 +1939,8 @@ class _ActiveConnection {
 }
 
 class _TransportSelection {
-  const _TransportSelection(this.transport, this.fallbackReason);
+  const _TransportSelection(this.transport, this.fallbackReason, {this.privateTurn = false});
   final SecureHandshakeTransport transport;
   final RemoteNetworkFallbackReason? fallbackReason;
+  final bool privateTurn;
 }

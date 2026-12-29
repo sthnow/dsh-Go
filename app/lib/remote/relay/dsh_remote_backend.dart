@@ -251,6 +251,7 @@ class DshRemoteRelayBackend
   static void _logNetwork(RemoteNetworkStatus value, remote.RemoteGatewayLane? lane) {
     debugPrint(
       '[dsh-remote] transport=${value.path?.name ?? 'unknown'} '
+      'privateTurn=${value.privateTurn} '
       'gateway=${lane?.name ?? 'unknown'} '
       'setupMs=${value.connectDuration?.inMilliseconds ?? 'unknown'} '
       'rttMs=${value.roundTripTime?.inMilliseconds ?? 'unmeasured'} '
@@ -269,6 +270,7 @@ class DshRemoteRelayBackend
     connectDuration: snapshot.connectionDuration,
     roundTripTime: snapshot.roundTripTime,
     fallbackReason: snapshot.fallbackReason?.name,
+    privateTurn: snapshot.privateTurn,
     observedAt: snapshot.observedAt,
     localIpVersion: switch (snapshot.peerNetwork?.localIpVersion) {
       remote.RemoteIpVersion.ipv4 => NetworkIpVersion.ipv4,

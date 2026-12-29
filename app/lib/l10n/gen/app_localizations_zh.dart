@@ -24570,6 +24570,24 @@ class L10nZh extends L10n {
   String get remoteConnectionSettings => '连接设置';
 
   @override
+  String get remotePrivateTurnPreference => '优先使用自建中转';
+
+  @override
+  String get remotePrivateTurnHint => '仅在支持的主机上尝试，失败自动使用原线路。下次连接时生效。';
+
+  @override
+  String get remotePrivateTurnEdit => '设置自建 TURN';
+
+  @override
+  String get remotePrivateTurnInvalid => '请填写有效的 TURN 地址、用户名和密码。';
+
+  @override
+  String get remotePrivateTurnPath => '自建 TURN';
+
+  @override
+  String get remotePrivateTurnFallback => '自建中转暂不可用，已尝试原线路。';
+
+  @override
   String get remoteAutoConnectOnStartup => '连接上次使用的主机';
 
   @override

@@ -24683,6 +24683,24 @@ class L10nKo extends L10n {
   String get remoteConnectionSettings => '연결 설정';
 
   @override
+  String get remotePrivateTurnPreference => '자체 중계 우선 사용';
+
+  @override
+  String get remotePrivateTurnHint => '지원하는 호스트만 시도하고 실패하면 기존 경로로 돌아가요. 다음 연결부터 적용돼요.';
+
+  @override
+  String get remotePrivateTurnEdit => '자체 TURN 설정';
+
+  @override
+  String get remotePrivateTurnInvalid => '올바른 TURN 주소, 사용자 이름과 비밀번호를 입력하세요.';
+
+  @override
+  String get remotePrivateTurnPath => '자체 TURN';
+
+  @override
+  String get remotePrivateTurnFallback => '자체 TURN을 사용할 수 없어 기존 경로를 사용했어요.';
+
+  @override
   String get remoteAutoConnectOnStartup => '마지막으로 사용한 호스트에 연결';
 
   @override

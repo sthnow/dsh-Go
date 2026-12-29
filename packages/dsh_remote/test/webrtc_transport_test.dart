@@ -233,6 +233,62 @@ void main() {
 
     List<String> types() => [for (final f in clientFrames()) f['type']! as String];
 
+    const privateTurnUrl = 'turns:turn.example.net:5349?transport=tcp';
+
+    void preferPrivateTurn({bool advertised = true, bool acknowledged = true}) {
+      account.loadPrivateTurn = () async => RemotePrivateTurn.tryParse(
+        url: privateTurnUrl,
+        username: 'fixture-user',
+        password: 'fixture-password',
+      );
+      if (advertised) {
+        server.devices[host.deviceId]!.descriptor['clientVersion'] = '0.6.13-sthnow.2+private.turn.v1';
+      }
+      network.structuredOffers = true;
+      host.acknowledgePrivateTurn = acknowledged;
+    }
+
+    test('opted-in Host tries private TURN first and binds Noise only after its acknowledgement', () async {
+      preferPrivateTurn();
+      final client = await connect();
+      expect(await client.listSessions(), isEmpty);
+      expect(network.policies, [RemoteIceTransportPolicy.relay]);
+      expect(network.iceServers.single.single.urls, [privateTurnUrl]);
+      expect(host.offerSdps.single, contains('\r\na=x-dsh-private-turn:1\r\nm='));
+      expect(network.clients.single.answer, isNot(contains('x-dsh-private-turn')));
+      expect(host.handshakes, hasLength(1));
+      expect(client.remoteCarrier!.session!.networkDiagnostics!.privateTurn, isTrue);
+      expect(server.turnRequests, isEmpty);
+    });
+
+    test('a Host without private TURN advertisement goes straight to existing automatic routing', () async {
+      preferPrivateTurn(advertised: false);
+      final client = await connect();
+      expect(client.remoteCarrier!.state!.transport, 'lan');
+      expect(network.policies, [RemoteIceTransportPolicy.all]);
+      expect(host.offerSdps.single, isNot(contains('x-dsh-private-turn')));
+    });
+
+    test('a stale private TURN advertisement falls back on a fresh Control tunnel', () async {
+      preferPrivateTurn(acknowledged: false);
+      final client = await connect();
+      expect(client.remoteCarrier!.state!.transport, 'lan');
+      expect(network.policies, [RemoteIceTransportPolicy.relay, RemoteIceTransportPolicy.all]);
+      expect(host.rtcOffers.toSet(), hasLength(2));
+      expect(host.handshakes, [host.rtcOffers.last]);
+      expect(network.clients.first.closed, isTrue);
+      expect(client.remoteCarrier!.session!.networkDiagnostics!.privateTurn, isFalse);
+    });
+
+    test('an unreachable private TURN does not disable normal P2P fallback', () async {
+      preferPrivateTurn();
+      network.policyOutcomes[RemoteIceTransportPolicy.relay] = FakeRtcOutcome.fail;
+      final client = await connect();
+      expect(client.remoteCarrier!.state!.transport, 'lan');
+      expect(network.policies, [RemoteIceTransportPolicy.relay, RemoteIceTransportPolicy.all]);
+      expect(host.handshakes, [host.rtcOffers.last]);
+    });
+
     test('offer, ICE both ways, transport.selected, then Noise; traffic on the DataChannel only', () async {
       server.iceServers = [
         {

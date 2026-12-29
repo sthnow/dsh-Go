@@ -26006,6 +26006,25 @@ class L10nEs extends L10n {
   String get remoteConnectionSettings => 'Ajustes de conexión';
 
   @override
+  String get remotePrivateTurnPreference => 'Preferir el relé privado';
+
+  @override
+  String get remotePrivateTurnHint =>
+      'Solo se prueba en hosts compatibles y, si falla, se usa la ruta automática. Se aplica en la próxima conexión.';
+
+  @override
+  String get remotePrivateTurnEdit => 'Configurar TURN privado';
+
+  @override
+  String get remotePrivateTurnInvalid => 'Introduce una dirección TURN, un usuario y una contraseña válidos.';
+
+  @override
+  String get remotePrivateTurnPath => 'TURN privado';
+
+  @override
+  String get remotePrivateTurnFallback => 'El TURN privado no estaba disponible. Se usó la ruta automática.';
+
+  @override
   String get remoteAutoConnectOnStartup => 'Conectar al último host usado';
 
   @override

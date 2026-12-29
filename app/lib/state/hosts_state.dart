@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
-import 'package:dsh_remote/dsh_remote.dart' show RemoteCacheOwner;
+import 'package:dsh_remote/dsh_remote.dart' show RemoteCacheOwner, RemotePrivateTurn;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -25,6 +25,8 @@ export '../remote/link_status.dart' show HostLinkStatus, HostLinkPhase, HostLink
 export '../remote/ssh/ssh_transport.dart' show PresentedHostKey;
 export '../remote/relay/relay_backend.dart' show RelayHost, RelayTrust, RelayUser;
 export '../remote/ssh/ssh_host_config.dart';
+
+part 'private_turn_settings.dart';
 
 /// The kinds of host the app can talk to: this phone's engine, an SSH or relay (DSH Remote) computer, or
 /// a computer with an agent host of its own, this one or one paired through its gateway.
@@ -449,12 +451,16 @@ class ActiveHostController extends Notifier<HostRef> {
   /// relay account): leave one in use for 本机, and drop one only saved for
   /// the next launch (with 连接上次使用的主机 off, this launch never used it).
   Future<void> forget(bool Function(HostRef host) gone) async {
-    if (ref.exists(currentSessionProvider)) ref.read(currentSessionProvider.notifier).forgetHosts(gone);
+    void forgetChats() {
+      if (ref.exists(currentSessionProvider)) ref.read(currentSessionProvider.notifier).forgetHosts(gone);
+    }
     final fallback = ref.read(defaultHostProvider);
     if (gone(state)) {
       select(fallback);
+      forgetChats();
       return;
     }
+    forgetChats();
     try {
       final prefs = await SharedPreferences.getInstance();
       if (gone(_normalize(HostRef.decode(prefs.getString(prefsKey), fallback)))) {
@@ -584,6 +590,7 @@ final relayBackendProvider = Provider<RelayBackend>((ref) {
       return ref.read(remoteCompactHistoryProvider);
     },
   );
+  backend.account.loadPrivateTurn = () async => (await ref.read(privateTurnSettingsProvider.future)).active;
   ref.listen<bool>(
     remoteCompactHistoryProvider,
     (_, enabled) => backend.compactHistory = enabled,

@@ -25691,6 +25691,25 @@ class L10nEn extends L10n {
   String get remoteConnectionSettings => 'Connection settings';
 
   @override
+  String get remotePrivateTurnPreference => 'Prefer private relay';
+
+  @override
+  String get remotePrivateTurnHint =>
+      'Try it only on supported hosts and fall back automatically if needed. Applies on the next connection.';
+
+  @override
+  String get remotePrivateTurnEdit => 'Configure private TURN';
+
+  @override
+  String get remotePrivateTurnInvalid => 'Enter a valid TURN address, username and password.';
+
+  @override
+  String get remotePrivateTurnPath => 'Private TURN';
+
+  @override
+  String get remotePrivateTurnFallback => 'Private TURN was unavailable. Automatic routing was used instead.';
+
+  @override
   String get remoteAutoConnectOnStartup => 'Connect to the last host';
 
   @override

@@ -26746,6 +26746,25 @@ class L10nRu extends L10n {
   String get remoteConnectionSettings => 'Настройки подключения';
 
   @override
+  String get remotePrivateTurnPreference => 'Предпочитать свой ретранслятор';
+
+  @override
+  String get remotePrivateTurnHint =>
+      'Только на поддерживаемых хостах. При сбое используется обычный маршрут. Применяется при следующем подключении.';
+
+  @override
+  String get remotePrivateTurnEdit => 'Настроить свой TURN';
+
+  @override
+  String get remotePrivateTurnInvalid => 'Укажите корректный адрес TURN, имя пользователя и пароль.';
+
+  @override
+  String get remotePrivateTurnPath => 'Свой TURN';
+
+  @override
+  String get remotePrivateTurnFallback => 'Свой TURN недоступен. Использован обычный маршрут.';
+
+  @override
   String get remoteAutoConnectOnStartup => 'Подключаться к последнему хосту';
 
   @override

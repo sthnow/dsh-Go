@@ -31,6 +31,7 @@ class FakeRtcNetwork {
   final Map<RemoteIceTransportPolicy, FakeRtcOutcome> policyOutcomes = {};
   final List<RemoteIceTransportPolicy> policies = [];
   final List<JsonMap> extraLocalCandidates = [];
+  bool structuredOffers = false;
 
   /// Gates exercise native calls completing late or never completing.
   Future<void>? creationGate;
@@ -86,7 +87,9 @@ class FakeClientPeer implements RemotePeerConnection {
   Future<String> createOffer(String channelLabel) async {
     await network.offerGate;
     this.channelLabel = channelLabel;
-    final offer = 'v=0 fake-offer-$id';
+    final offer = network.structuredOffers
+        ? 'v=0 fake-offer-$id\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'
+        : 'v=0 fake-offer-$id';
     network._byOffer[offer] = this;
     // Real stacks may report candidates before the offer call returns.
     handlers.onIceCandidate({
