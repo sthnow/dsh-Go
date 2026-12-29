@@ -1,11 +1,20 @@
+import 'dart:async';
+
+import 'package:dsh_app/state/agent_backend_state.dart';
+import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/notify_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
+import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../remote/support/fake_relay.dart';
+import '../workspace/support.dart' show FakeWorkspaceHost;
+
 const _remote = HostRef.relay('mac', name: 'Mac');
+const _other = HostRef.relay('pc');
 
 Future<SharedPreferences> _seed({HostRef host = HostRef.local, bool autoConnect = true, String? legacyId}) async {
   SharedPreferences.setMockInitialValues({
@@ -43,7 +52,146 @@ Future<void> _rememberRemoteSelection() async {
   await _settle(initial);
 }
 
+class _Host extends FakeWorkspaceHost {
+  _Host(String id) {
+    seedSession(id, id, DateTime.utc(2026));
+  }
+
+  Completer<void>? hold;
+
+  @override
+  Future<RpcResult> call(String endpoint, Map<String, Object?> args, {Duration? timeout}) async {
+    if (endpoint == 'session/list') await hold?.future;
+    return super.call(endpoint, args, timeout: timeout);
+  }
+}
+
+Future<ProviderContainer> _twoHosts(_Host a, _Host b, {List<ChatTarget?>? viewed}) async {
+  await _seed();
+  final backend = FakeRelayBackend(
+    user: const RelayUser(id: 'phone', displayName: 'owner', accountId: 'owner'),
+    hosts: [for (final h in [_remote, _other]) RelayHost(id: h.id, name: h.id, online: true, fingerprint: h.id)],
+  );
+  final clients = {_remote: DshClient.withCarrier(a), _other: DshClient.withCarrier(b)};
+  for (final client in clients.values) {
+    addTearDown(client.close);
+    await client.mux.ready();
+  }
+  final c = ProviderContainer(overrides: [
+    relayBackendProvider.overrideWithValue(backend),
+    activeConnectionProvider.overrideWith((ref) {
+      final host = ref.watch(activeHostProvider);
+      final client = clients[host];
+      return AsyncData(client == null ? null : HostConnection(client: client, isLocal: false, kind: host.kind, hostId: host.id));
+    }),
+  ]);
+  addTearDown(c.dispose);
+  c.listen(viewedChatProvider, (_, next) => viewed?.add(next), fireImmediately: true);
+  c.listen(sessionsProvider, (_, _) {});
+  await c.read(relayAccountProvider.future);
+  await _settle(c);
+  c.read(activeHostProvider.notifier).select(_remote);
+  await c.read(sessionsProvider.future);
+  c.read(currentSessionProvider.notifier).select('mac-chat');
+  c.read(activeHostProvider.notifier).select(_other);
+  expect(c.read(currentSessionProvider), isNull);
+  await c.read(sessionsProvider.future);
+  c.read(currentSessionProvider.notifier).select('pc-chat');
+  return c;
+}
+
 void main() {
+  test('returning to either remote host reopens its last chat, never the other host’s', () async {
+    final viewed = <ChatTarget?>[];
+    final c = await _twoHosts(_Host('mac-chat'), _Host('pc-chat'), viewed: viewed);
+    for (final (host, id) in [(_remote, 'mac-chat'), (_other, 'pc-chat')]) {
+      c.read(activeHostProvider.notifier).select(host);
+      await c.read(sessionsProvider.future);
+      await _settle(c);
+      expect(c.read(viewedChatProvider), (host: host, sessionId: id));
+    }
+    expect(viewed.whereType<ChatTarget>(), everyElement(anyOf(
+      (host: _remote, sessionId: 'mac-chat'), (host: _other, sessionId: 'pc-chat'),
+    )));
+  });
+
+  test('a late list cannot replace a deliberate new chat or a later host selection', () async {
+    final a = _Host('mac-chat');
+    final c = await _twoHosts(a, _Host('pc-chat'));
+    final hosts = c.read(activeHostProvider.notifier);
+    a.hold = Completer<void>();
+    hosts.select(_remote);
+    await _settle(c);
+    expect(c.read(sessionsProvider).isLoading, isTrue);
+    expect(c.read(currentSessionProvider), isNull);
+    c.read(currentSessionProvider.notifier).select(null);
+    a.hold!.complete();
+    await c.read(sessionsProvider.future);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), isNull);
+    hosts.select(_other);
+    await c.read(sessionsProvider.future);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), 'pc-chat');
+    hosts.select(_remote);
+    await c.read(sessionsProvider.future);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), isNull);
+  });
+
+  test('a lost session is not reopened, even if its ID appears again later', () async {
+    final a = _Host('mac-chat');
+    final c = await _twoHosts(a, _Host('pc-chat'));
+    a.sessions.clear();
+    c.read(activeHostProvider.notifier).select(_remote);
+    await c.read(sessionsProvider.future);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), isNull);
+    a.seedSession('mac-chat', 'replacement', DateTime.utc(2026));
+    await c.read(sessionsProvider.notifier).refresh();
+    await _settle(c);
+    expect(c.read(currentSessionProvider), isNull);
+  });
+
+  test('the same ID under a different account must not restore an old conversation', () async {
+    final c = await _twoHosts(_Host('mac-chat'), _Host('pc-chat'));
+    final relay = c.read(relayBackendProvider) as FakeRelayBackend;
+    relay.user = const RelayUser(id: 'phone', displayName: 'another', accountId: 'another');
+    c.invalidate(relayAccountProvider);
+    await c.read(relayAccountProvider.future);
+    c.read(activeHostProvider.notifier).select(_remote);
+    await c.read(sessionsProvider.future);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), isNull);
+  });
+
+  test('an explicit notification target wins over a saved chat on the same host', () async {
+    final a = _Host('mac-chat')..seedSession('newer', 'newer', DateTime.utc(2026));
+    final c = await _twoHosts(a, _Host('pc-chat'));
+    c.read(activeHostProvider.notifier).select(_remote);
+    c.read(currentSessionProvider.notifier).select('newer');
+    await c.read(sessionsProvider.future);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), 'newer');
+    c.read(activeHostProvider.notifier).select(_other);
+    await c.read(sessionsProvider.future);
+    await _settle(c);
+    c.read(activeHostProvider.notifier).select(_remote);
+    await c.read(sessionsProvider.future);
+    await _settle(c);
+    expect(c.read(currentSessionProvider), 'newer');
+  });
+
+  test('returning to a host with its own external agent does not open a DSH session', () async {
+    final c = await _twoHosts(_Host('mac-chat'), _Host('pc-chat'));
+    await (await SharedPreferences.getInstance()).setString(AgentBackendChoiceController.keyFor(_remote), 'codex');
+    c.read(activeHostProvider.notifier).select(_remote);
+    await c.read(sessionsProvider.future);
+    await _settle(c);
+    expect(c.read(agentBackendChoiceProvider), 'codex');
+    expect(c.read(currentSessionProvider), isNull);
+  });
+
   test('a saved remote selection never becomes a local viewed conversation when startup connect is off', () async {
     await _seed();
     await _rememberRemoteSelection();

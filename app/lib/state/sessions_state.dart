@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../companion/companion_state.dart';
 import '../runtime/runtime_state.dart';
 import '../remote/cache/remote_data_cache.dart';
+import 'agent_backend_state.dart' show agentBackendChoiceProvider;
 import 'connection_state.dart';
 import 'hosts_state.dart';
 import '../runtime/local_paths.dart';
@@ -1134,10 +1135,93 @@ class CurrentSessionController extends Notifier<String?> {
   /// from a share or a launcher shortcut on a cold start): that choice stands.
   bool _touched = false;
 
+  // Warm returns are independent of the single cold-start preference. Keep
+  // only the ID and the verified owner, never a client or a transcript.
+  final _last = <HostRef, ({String id, ReadListIdentity owner})>{};
+  int? _returnRevision;
+  void Function()? _stopReturn;
+
   @override
   String? build() {
+    ref.onDispose(_cancelReturn);
     _restore();
     return null;
+  }
+
+  void _cancelReturn() {
+    _returnRevision = null;
+    _stopReturn?.call();
+    _stopReturn = null;
+  }
+
+  void forgetHosts(bool Function(HostRef host) gone) {
+    _last.removeWhere((host, _) => gone(host));
+    if (_returnRevision != null && gone(ref.read(activeHostProvider))) _cancelReturn();
+  }
+
+  int leaveHost() {
+    _touched = true;
+    _cancelReturn();
+    final revision = ++_selectionRevision;
+    // A cold restore or a notification can precede the first live connection.
+    final host = ref.read(activeHostProvider);
+    if (state != null && !_last.containsKey(host)) _remember(host, state);
+    state = null;
+    return revision;
+  }
+
+  void enterHost(HostRef host, int revision) {
+    if (_selectionRevision != revision || ref.read(activeHostProvider) != host) return;
+    ref.read(pendingSessionFolderProvider.notifier).select(null);
+    unawaited(_persist(host, null));
+    if (!_last.containsKey(host)) return;
+    _returnRevision = revision;
+    // A temporary observer, not a dependency of currentSessionProvider:
+    // the list itself depends on the active host and its navigation state.
+    final list = ref.container.listen(sessionsProvider, (_, _) => _checkReturn());
+    _stopReturn = list.close;
+    _checkReturn();
+  }
+
+  void _checkReturn() {
+    final revision = _returnRevision;
+    if (revision == null) return;
+    final r = ref;
+    scheduleMicrotask(() async {
+      if (!r.mounted || revision != _returnRevision || revision != _selectionRevision) return;
+      // The backend choice loads from the warm preferences cache on the first
+      // read for this host. Let that read land before claiming the chat.
+      r.read(agentBackendChoiceProvider);
+      await Future<void>.value();
+      if (!r.mounted || revision != _returnRevision || revision != _selectionRevision) return;
+      final host = r.read(activeHostProvider);
+      final saved = _last[host];
+      if (saved == null) return;
+      final list = r.read(sessionsProvider);
+      if (list.isLoading || list.hasError || !list.hasValue) return;
+      final live = r.read(readListLiveConnectionProvider);
+      final owner = r.read(readListIdentityProvider);
+      if (live == null || owner == null) return;
+      final source = r.read(readListCacheProvider).origin(list.value);
+      if (source == null || !source.confirmed || !identical(source.client, live.client) || source.identity != owner) {
+        return;
+      }
+      _cancelReturn();
+      if (saved.owner != owner || !list.value!.any((s) => s.sessionId == saved.id)) {
+        _last.remove(host);
+        return;
+      }
+      // An external agent has its own per-host selection. Do not switch engines.
+      if (r.read(agentBackendChoiceProvider) == null) select(saved.id);
+    });
+  }
+
+  void _remember(HostRef host, String? id) {
+    _last.remove(host);
+    if (id == null || host.isLocal || host.isThisComputer || !ref.exists(activeConnectionProvider)) return;
+    if (ref.read(readListLiveConnectionProvider) == null) return;
+    final owner = ref.read(readListIdentityProvider);
+    if (owner != null) _last[host] = (id: id, owner: owner);
   }
 
   /// Reopens the conversation that was open when the app was last closed.
@@ -1172,7 +1256,9 @@ class CurrentSessionController extends Notifier<String?> {
   void select(String? sessionId) {
     _selectionRevision++;
     _touched = true;
+    _cancelReturn();
     final host = ref.read(activeHostProvider);
+    _remember(host, sessionId);
     ref.read(pendingSessionFolderProvider.notifier).select(null);
     state = sessionId;
     if (sessionId != null) unawaited(ref.read(replyVersionsProvider.notifier).select(host, sessionId));

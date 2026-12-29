@@ -427,15 +427,17 @@ class ActiveHostController extends Notifier<HostRef> {
     }
   }
 
-  /// Switches hosts. The open conversation belongs to the old host, so the
-  /// chat goes back to "新对话".
+  /// Clear the old conversation before publishing the next host. Even a
+  /// synchronous listener must never see an old session on a new connection.
   void select(HostRef host) {
     final normalized = _normalize(host);
     _touched = true;
     if (normalized == state && normalized.name == state.name) return;
     final changed = normalized != state;
+    final chat = changed ? ref.read(currentSessionProvider.notifier) : null;
+    final revision = chat?.leaveHost();
     state = normalized;
-    if (changed) ref.read(currentSessionProvider.notifier).select(null);
+    if (chat != null) chat.enterHost(normalized, revision!);
     unawaited(
       SharedPreferences.getInstance()
           .then((prefs) => prefs.setString(prefsKey, normalized.encode()))
@@ -447,6 +449,7 @@ class ActiveHostController extends Notifier<HostRef> {
   /// relay account): leave one in use for 本机, and drop one only saved for
   /// the next launch (with 连接上次使用的主机 off, this launch never used it).
   Future<void> forget(bool Function(HostRef host) gone) async {
+    if (ref.exists(currentSessionProvider)) ref.read(currentSessionProvider.notifier).forgetHosts(gone);
     final fallback = ref.read(defaultHostProvider);
     if (gone(state)) {
       select(fallback);
