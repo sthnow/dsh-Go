@@ -7475,6 +7475,7 @@
   "remotePrivateTurnPreference": "Prefer private relay",
   "remotePrivateTurnHint": "Try it only on supported hosts and fall back automatically if needed. Applies on the next connection.",
   "remotePrivateTurnEdit": "Configure private TURN",
+  "remotePrivateTurnPasteAll": "Paste all",
   "remotePrivateTurnInvalid": "Enter a valid TURN address, username and password.",
   "remotePrivateTurnPath": "Private TURN",
   "remotePrivateTurnFallback": "Private TURN was unavailable. Automatic routing was used instead.",

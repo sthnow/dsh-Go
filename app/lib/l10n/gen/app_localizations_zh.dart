@@ -24579,6 +24579,9 @@ class L10nZh extends L10n {
   String get remotePrivateTurnEdit => '设置自建 TURN';
 
   @override
+  String get remotePrivateTurnPasteAll => '粘贴全部';
+
+  @override
   String get remotePrivateTurnInvalid => '请填写有效的 TURN 地址、用户名和密码。';
 
   @override

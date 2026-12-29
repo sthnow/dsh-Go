@@ -44975,6 +44975,12 @@ abstract class L10n {
   /// **'设置自建 TURN'**
   String get remotePrivateTurnEdit;
 
+  /// No description provided for @remotePrivateTurnPasteAll.
+  ///
+  /// In zh, this message translates to:
+  /// **'粘贴全部'**
+  String get remotePrivateTurnPasteAll;
+
   /// No description provided for @remotePrivateTurnInvalid.
   ///
   /// In zh, this message translates to:

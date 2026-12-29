@@ -26756,6 +26756,9 @@ class L10nRu extends L10n {
   String get remotePrivateTurnEdit => 'Настроить свой TURN';
 
   @override
+  String get remotePrivateTurnPasteAll => 'Вставить всё';
+
+  @override
   String get remotePrivateTurnInvalid => 'Укажите корректный адрес TURN, имя пользователя и пароль.';
 
   @override

@@ -24,6 +24,7 @@
   "remotePrivateTurnPreference": "Предпочитать свой ретранслятор",
   "remotePrivateTurnHint": "Только на поддерживаемых хостах. При сбое используется обычный маршрут. Применяется при следующем подключении.",
   "remotePrivateTurnEdit": "Настроить свой TURN",
+  "remotePrivateTurnPasteAll": "Вставить всё",
   "remotePrivateTurnInvalid": "Укажите корректный адрес TURN, имя пользователя и пароль.",
   "remotePrivateTurnPath": "Свой TURN",
   "remotePrivateTurnFallback": "Свой TURN недоступен. Использован обычный маршрут.",

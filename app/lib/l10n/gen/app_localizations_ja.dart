@@ -24650,6 +24650,9 @@ class L10nJa extends L10n {
   String get remotePrivateTurnEdit => '自前の TURN を設定';
 
   @override
+  String get remotePrivateTurnPasteAll => 'すべて貼り付け';
+
+  @override
   String get remotePrivateTurnInvalid => '有効な TURN アドレスとユーザー名、パスワードを入力してください。';
 
   @override

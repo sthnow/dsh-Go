@@ -24,6 +24,7 @@
   "remotePrivateTurnPreference": "自前の中継を優先",
   "remotePrivateTurnHint": "対応ホストのみで試し、失敗時は通常の経路に戻ります。次の接続から有効です。",
   "remotePrivateTurnEdit": "自前の TURN を設定",
+  "remotePrivateTurnPasteAll": "すべて貼り付け",
   "remotePrivateTurnInvalid": "有効な TURN アドレスとユーザー名、パスワードを入力してください。",
   "remotePrivateTurnPath": "自前の TURN",
   "remotePrivateTurnFallback": "自前の TURN を使えなかったため、通常の経路に戻りました。",

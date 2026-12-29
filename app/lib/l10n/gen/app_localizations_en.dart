@@ -25701,6 +25701,9 @@ class L10nEn extends L10n {
   String get remotePrivateTurnEdit => 'Configure private TURN';
 
   @override
+  String get remotePrivateTurnPasteAll => 'Paste all';
+
+  @override
   String get remotePrivateTurnInvalid => 'Enter a valid TURN address, username and password.';
 
   @override

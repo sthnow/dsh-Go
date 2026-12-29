@@ -26016,6 +26016,9 @@ class L10nEs extends L10n {
   String get remotePrivateTurnEdit => 'Configurar TURN privado';
 
   @override
+  String get remotePrivateTurnPasteAll => 'Pegar todo';
+
+  @override
   String get remotePrivateTurnInvalid => 'Introduce una dirección TURN, un usuario y una contraseña válidos.';
 
   @override

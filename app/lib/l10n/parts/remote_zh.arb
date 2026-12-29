@@ -24,6 +24,7 @@
   "remotePrivateTurnPreference": "优先使用自建中转",
   "remotePrivateTurnHint": "仅在支持的主机上尝试，失败自动使用原线路。下次连接时生效。",
   "remotePrivateTurnEdit": "设置自建 TURN",
+  "remotePrivateTurnPasteAll": "粘贴全部",
   "remotePrivateTurnInvalid": "请填写有效的 TURN 地址、用户名和密码。",
   "remotePrivateTurnPath": "自建 TURN",
   "remotePrivateTurnFallback": "自建中转暂不可用，已尝试原线路。",

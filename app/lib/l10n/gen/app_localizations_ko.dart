@@ -24692,6 +24692,9 @@ class L10nKo extends L10n {
   String get remotePrivateTurnEdit => '자체 TURN 설정';
 
   @override
+  String get remotePrivateTurnPasteAll => '모두 붙여넣기';
+
+  @override
   String get remotePrivateTurnInvalid => '올바른 TURN 주소, 사용자 이름과 비밀번호를 입력하세요.';
 
   @override

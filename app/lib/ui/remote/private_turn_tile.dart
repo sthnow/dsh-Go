@@ -5,7 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../state/hosts_state.dart';
 import '../common/app_dialog.dart';
+import '../common/field_paste.dart';
 import '../settings/settings_widgets.dart';
+import '../theme/app_icons.dart';
 
 class PrivateTurnTile extends ConsumerStatefulWidget {
   const PrivateTurnTile({super.key});
@@ -60,18 +62,67 @@ class _PrivateTurnTileState extends ConsumerState<PrivateTurnTile> {
   }
 }
 
-class _PrivateTurnDialog extends StatefulWidget {
+class _PrivateTurnDialog extends ConsumerStatefulWidget {
   const _PrivateTurnDialog();
 
   @override
-  State<_PrivateTurnDialog> createState() => _PrivateTurnDialogState();
+  ConsumerState<_PrivateTurnDialog> createState() => _PrivateTurnDialogState();
 }
 
-class _PrivateTurnDialogState extends State<_PrivateTurnDialog> {
+class _PrivateTurnDialogState extends ConsumerState<_PrivateTurnDialog> with FieldPaste<_PrivateTurnDialog> {
   final _url = TextEditingController();
   final _user = TextEditingController();
   final _password = TextEditingController();
-  bool _invalid = false;
+  String? _error;
+  int _revision = 0;
+
+  void _edited(String _) {
+    _revision++;
+    if (_error != null) setState(() => _error = null);
+  }
+
+  Future<void> _paste([TextEditingController? target]) async {
+    final revision = ++_revision;
+    String? value;
+    try {
+      value = await readClipboard();
+    } on Object {
+      if (mounted && revision == _revision) setState(() => _error = context.l10n.statePasteFailed);
+      return;
+    }
+    if (!mounted || revision != _revision || ModalRoute.of(context)?.isCurrent != true) return;
+    final text = value?.replaceFirst(RegExp(r'[\r\n]+$'), '');
+    if (text == null || text.isEmpty) {
+      setState(() => _error = context.l10n.statePasteEmpty);
+      return;
+    }
+    final lines = text.split(RegExp(r'\r\n|\r|\n'));
+    if (target != null && lines.length == 1) {
+      final field = target == _password ? text : text.trim();
+      target.value = TextEditingValue(
+        text: field,
+        selection: TextSelection.collapsed(offset: field.length),
+      );
+    } else {
+      final config = lines.length == 3
+          ? RemotePrivateTurn.tryParse(url: lines[0], username: lines[1], password: lines[2])
+          : null;
+      if (config == null) {
+        setState(() => _error = context.l10n.remotePrivateTurnInvalid);
+        return;
+      }
+      _url.text = config.url;
+      _user.text = config.username;
+      _password.text = config.password;
+    }
+    _edited(text);
+  }
+
+  Widget _pasteButton(TextEditingController target) => IconButton(
+    tooltip: context.l10n.commonPaste,
+    icon: const Icon(AppIcons.paste, size: 20),
+    onPressed: () => _paste(target),
+  );
 
   @override
   void dispose() {
@@ -84,7 +135,7 @@ class _PrivateTurnDialogState extends State<_PrivateTurnDialog> {
   void _save() {
     final config = RemotePrivateTurn.tryParse(url: _url.text, username: _user.text, password: _password.text);
     if (config == null) {
-      setState(() => _invalid = true);
+      setState(() => _error = context.l10n.remotePrivateTurnInvalid);
     } else {
       Navigator.of(context).pop(config);
     }
@@ -98,29 +149,43 @@ class _PrivateTurnDialogState extends State<_PrivateTurnDialog> {
       title: Text(l10n.remotePrivateTurnEdit),
       content: Column(
         mainAxisSize: MainAxisSize.min,
+        spacing: 10,
         children: [
+          OutlinedButton.icon(
+            onPressed: _paste,
+            icon: const Icon(AppIcons.paste),
+            label: Text(l10n.remotePrivateTurnPasteAll),
+          ),
           TextField(
             controller: _url,
+            onChanged: _edited,
             keyboardType: TextInputType.url,
             autocorrect: false,
             enableSuggestions: false,
-            decoration: InputDecoration(labelText: l10n.remoteServerAddress, hintText: 'turn:relay.example.com:3478'),
+            decoration: InputDecoration(
+              labelText: l10n.remoteServerAddress,
+              hintText: 'turn:relay.example.com:3478',
+              suffixIcon: _pasteButton(_url),
+            ),
           ),
           TextField(
             controller: _user,
+            onChanged: _edited,
             autocorrect: false,
             enableSuggestions: false,
-            decoration: InputDecoration(labelText: l10n.remoteUsername),
+            decoration: InputDecoration(labelText: l10n.remoteUsername, suffixIcon: _pasteButton(_user)),
           ),
           TextField(
             controller: _password,
+            onChanged: _edited,
             obscureText: true,
+            enableIMEPersonalizedLearning: false,
             autocorrect: false,
             enableSuggestions: false,
             onSubmitted: (_) => _save(),
-            decoration: InputDecoration(labelText: l10n.remotePassword),
+            decoration: InputDecoration(labelText: l10n.remotePassword, suffixIcon: _pasteButton(_password)),
           ),
-          if (_invalid) Text(l10n.remotePrivateTurnInvalid),
+          if (_error case final message?) Text(message),
         ],
       ),
       actions: [

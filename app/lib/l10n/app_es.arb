@@ -7475,6 +7475,7 @@
   "remotePrivateTurnPreference": "Preferir el relé privado",
   "remotePrivateTurnHint": "Solo se prueba en hosts compatibles y, si falla, se usa la ruta automática. Se aplica en la próxima conexión.",
   "remotePrivateTurnEdit": "Configurar TURN privado",
+  "remotePrivateTurnPasteAll": "Pegar todo",
   "remotePrivateTurnInvalid": "Introduce una dirección TURN, un usuario y una contraseña válidos.",
   "remotePrivateTurnPath": "TURN privado",
   "remotePrivateTurnFallback": "El TURN privado no estaba disponible. Se usó la ruta automática.",
