@@ -21,10 +21,11 @@ class RelayAuthProvider {
 
 /// Signed-in DSH Remote (ds-harness-remote) account.
 class RelayUser {
-  const RelayUser({required this.id, required this.displayName, this.provider});
+  const RelayUser({required this.id, required this.displayName, this.provider, this.accountId});
 
   final String id;
   final String displayName;
+  final String? accountId;
 
   /// `github` / `zhihu` / `google` / `password`, when known.
   final String? provider;
@@ -56,6 +57,7 @@ class RelayHost {
     this.harnessVersion,
     this.identityKey,
     this.fingerprint,
+    this.membershipId,
     this.trust = RelayTrust.pinned,
   });
 
@@ -74,7 +76,20 @@ class RelayHost {
 
   /// `ABCD EF01 2345` of the Host's identity key, to compare with the Host.
   final String? fingerprint;
+  final String? membershipId;
   final RelayTrust trust;
+
+  RelayHost withConfirmedPin() => RelayHost(
+    id: id,
+    name: name,
+    online: online,
+    platform: platform,
+    harnessVersion: harnessVersion,
+    identityKey: identityKey,
+    fingerprint: fingerprint,
+    membershipId: membershipId,
+    trust: RelayTrust.pinned,
+  );
 
   /// "macOS · Harness 0.2.1-rc.2".
   String get subtitle {
@@ -182,6 +197,10 @@ abstract interface class RelayMultiHostBackend {
 /// Optional host-authoritative membership revocation for stale or offline Remote hosts.
 abstract interface class RelayHostRemovalBackend {
   Future<void> removeHost(RelayHost host);
+}
+
+abstract interface class RelayCachePinBackend {
+  Future<String?> pinnedHostIdentityForCache(String hostId);
 }
 
 /// The relay turned off: nothing to sign in to or connect to.

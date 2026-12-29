@@ -15,6 +15,8 @@ import '../l10n/l10n.dart';
 import '../remote/cache/remote_data_cache.dart';
 import 'attachment_files_ohos.dart';
 import 'connection_state.dart';
+import 'hosts_state.dart';
+import 'read_list_identity.dart' show readListConnection;
 
 /// Something picked in the composer and not sent yet.
 ///
@@ -415,17 +417,13 @@ Future<PickedAttachments> readAttachmentFilePaths(
     }
     final file = File(rawPath);
     inputs.add(
-      _AttachmentFileInput(
-        name,
-        () {
-          try {
-            return file.lengthSync();
-          } on FileSystemException {
-            return null;
-          }
-        },
-        () => file.openRead().map(Uint8List.fromList),
-      ),
+      _AttachmentFileInput(name, () {
+        try {
+          return file.lengthSync();
+        } on FileSystemException {
+          return null;
+        }
+      }, () => file.openRead().map(Uint8List.fromList)),
     );
   }
   return _readAttachmentFiles(
@@ -567,7 +565,12 @@ void _evictSessionThumbnails(Uint8List bytes) {
 /// thumbnails of sent messages. Dropped once no bubble shows it.
 final sessionImageProvider = FutureProvider.autoDispose.family<Uint8List, (String, ImageAttachment)>((ref, key) async {
   final (sessionId, attachment) = key;
-  final client = ref.watch(activeConnectionProvider.select((c) => c.value?.client));
+  final host = ref.watch(activeHostProvider);
+  final client = ref.watch(
+    activeConnectionProvider.select(
+      (c) => (host.isLocal || host.isThisComputer ? c.value : readListConnection(c, host))?.client,
+    ),
+  );
   // Scrolling a bubble out and back shouldn't refetch; let it go a bit later.
   final link = ref.keepAlive();
   Timer? release;
@@ -578,14 +581,14 @@ final sessionImageProvider = FutureProvider.autoDispose.family<Uint8List, (Strin
   final cache = ref.watch(remoteDataCacheProvider);
   final hostKey = ref.watch(remoteCacheScopeProvider);
   final cacheKey = '$sessionId/${attachment.attachmentId}';
-  final cached = await cache.readAttachment(hostKey, cacheKey);
+  final cached = await cache.readAttachment(hostKey, cacheKey, sessionId: sessionId);
   final Uint8List bytes;
   if (cached != null) {
     bytes = cached;
   } else {
-    if (client == null) throw StateError(appL10n.commonNotConnected);
+    if (!ref.mounted || client == null) throw StateError(appL10n.commonNotConnected);
     bytes = (await client.attachment(sessionId, attachment)).bytes;
-    if (ref.mounted) unawaited(cache.writeAttachment(hostKey, cacheKey, bytes));
+    if (ref.mounted) unawaited(cache.writeAttachment(hostKey, cacheKey, bytes, sessionId: sessionId));
   }
   if (ref.mounted) ref.onDispose(() => _evictSessionThumbnails(bytes));
   return bytes;

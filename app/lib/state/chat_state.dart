@@ -19,6 +19,7 @@ import 'connection_state.dart';
 import 'hosts_state.dart';
 import 'models_state.dart';
 import 'notify_state.dart' show appForegroundProvider, callChatProvider, chatAlertsProvider;
+import 'read_list_identity.dart';
 import 'run_pulse.dart';
 import 'sessions_state.dart';
 import 'session_detail_state.dart';
@@ -50,11 +51,9 @@ enum InboxSlot {
   nextTurn,
 }
 
-/// `source.kind`s DSH (0.2.1-rc.4) puts in an agent inbox on its own, through
-/// `agent.inject` / `steer` / `followup`: context for the model that the
-/// next turn takes along. DSH Web leaves them out of the chat (it shows only
-/// `user` interjections), and the transcript hides them once they land, so
-/// they are not drawn while they wait either. `tool-jobs` is not one of them:
+/// Known sources of model-facing context queued by DSH or its plugins.
+/// The transcript hides them once they land, so they are not drawn while
+/// they wait either. `tool-jobs` is not one of them:
 /// it has its own quiet row ([PendingPrompt.isBackgroundTask]). A source the
 /// app does not know keeps the ordinary waiting bubble.
 const engineNoteSources = {
@@ -82,6 +81,8 @@ const engineNoteSources = {
   // for the next step.
   'tool-goal',
   'ptc-mode',
+  // OpenViking can queue the startup profile without starting a turn.
+  'plugin:openviking-memory',
 };
 
 /// A prompt the transcript has not echoed yet: sent from this device, or seen
@@ -523,11 +524,16 @@ class ChatController extends Notifier<ChatState> {
   /// The phone's copy of this conversation ([RemoteDataCache]); `null` while
   /// no Host is connected, and disabled by the preference it was built with.
   RemoteDataCache? _cache;
+  RemoteTranscriptLease? _cachedTranscript;
+  RemoteTranscriptMode _transcriptMode = RemoteTranscriptMode.offline;
+  bool? _transcriptCompact;
   String _cacheHostKey = '';
+  ReadListIdentity? _liveReadIdentity;
 
   /// When the tail was last handed to the cache; a write is throttled, not
   /// scheduled, so nothing is left pending when the screen goes away.
   DateTime _lastCacheWrite = DateTime.fromMillisecondsSinceEpoch(0);
+  ({int epoch, int cursor})? _stagedTail;
   StreamSubscription<DshEvent>? _sub;
   StreamSubscription<DshConnectionState>? _states;
   Timer? _flush;
@@ -592,8 +598,15 @@ class ChatController extends Notifier<ChatState> {
   Duration? _skew;
   bool _sameClock = false;
 
-  DshClient? get _client {
-    final conn = ref.read(activeConnectionProvider).value;
+  DshClient? get _client =>
+      _chatClient(ref.read(activeConnectionProvider), ref.read(activeHostProvider), _cacheHostKey);
+
+  DshClient? _chatClient(AsyncValue<HostConnection?> connection, HostRef host, String key) {
+    // A retained AsyncLoading value or a local fallback has no authority to
+    // populate the selected Host's verified store.
+    final conn = key.isEmpty || host.isLocal || host.isThisComputer
+        ? connection.value
+        : readListConnection(connection, host);
     return conn != null && conn.hasDsh ? conn.client : null;
   }
 
@@ -649,14 +662,33 @@ class ChatController extends Notifier<ChatState> {
     // rebuild may reuse this Notifier for an identically named session there.
     // Reconnecting to the same Host keeps the existing conversation consent.
     final host = ref.watch(activeHostProvider);
-    _cache = ref.watch(remoteDataCacheProvider);
+    final cache = ref.watch(remoteDataCacheProvider);
+    _cache = cache;
     final key = ref.watch(remoteCacheScopeProvider);
+    final client = ref.watch(activeConnectionProvider.select((connection) => _chatClient(connection, host, key)));
+    final carrier = client?.carrier;
+    final mode = switch (carrier) {
+      null => RemoteTranscriptMode.offline,
+      RemoteTunnelCarrier() => switch (carrier.negotiatedCompactHistory) {
+        true => RemoteTranscriptMode.compact,
+        false => RemoteTranscriptMode.full,
+        null => RemoteTranscriptMode.unknown,
+      },
+      // A paired computer may previously have reached this owner via Relay.
+      _ when host.kind == HostKind.computer || host.kind == HostKind.relay => RemoteTranscriptMode.full,
+      _ => RemoteTranscriptMode.directFull,
+    };
+    final cachedTranscript = cache.openTranscript(key, sessionId, mode: mode);
+    _cachedTranscript = cachedTranscript;
+    _stagedTail = null;
+    final liveIdentity = host.isLocal || host.isThisComputer ? null : ref.watch(readListIdentityProvider);
     if (_cache?.enabled != true) {
       _offlineSeeded = false;
       _offlineTitle = null;
     }
-    final identityChanged = _cacheHostKey != key;
+    final identityChanged = _cacheHostKey != key || _liveReadIdentity != liveIdentity;
     _cacheHostKey = key;
+    _liveReadIdentity = liveIdentity;
     if (_approvalHost != host || identityChanged) {
       _retireHostRequests();
       _followSnapshot = null;
@@ -671,6 +703,7 @@ class ChatController extends Notifier<ChatState> {
       _lookupKey = null;
       _lastCacheWrite = DateTime.fromMillisecondsSinceEpoch(0);
       _transcript = ChatTranscript();
+      _transcriptCompact = null;
       _offlineSeeded = false;
       _offlineTitle = null;
       // These requests belong to the previous Host, even if the new Host has
@@ -682,6 +715,15 @@ class ChatController extends Notifier<ChatState> {
       _autoApprove = false;
       _autoAnswered = const {};
     }
+    if (_transcript.cursor >= 0 &&
+        (!mode.accepts(_transcriptCompact) ||
+            (_transcriptMode == RemoteTranscriptMode.unknown && mode != RemoteTranscriptMode.offline))) {
+      _transcript = ChatTranscript();
+      _transcriptCompact = null;
+      _lookupKey = null;
+      _lastCacheWrite = DateTime.fromMillisecondsSinceEpoch(0);
+    }
+    _transcriptMode = mode;
     // Async continuations from the previous build no longer own these marks.
     _modelChange = null;
     _conversationContinuation = null;
@@ -710,12 +752,6 @@ class ChatController extends Notifier<ChatState> {
 
     ref.onCancel(releaseLater);
     ref.onResume(() => release?.cancel());
-    final client = ref.watch(
-      activeConnectionProvider.select((c) {
-        final conn = c.value;
-        return conn != null && conn.hasDsh ? conn.client : null;
-      }),
-    );
     ref.onDispose(() {
       // Invalidation runs before a lazy rebuild replaces the still-mounted Ref.
       _modelChange = null;
@@ -728,12 +764,16 @@ class ChatController extends Notifier<ChatState> {
       _flush = null;
       _stopTimeout?.cancel();
       _awayTimer?.cancel();
-      unawaited(_writeCache());
+      if (_stagedTail != null) unawaited(cachedTranscript.persist(_transcript.events, _transcript.cursor));
+      cachedTranscript.close();
       unawaited(_sub?.cancel());
       unawaited(_states?.cancel());
     });
     // Not connected is a screen state (the composer explains it), not an
     // error. What was loaded stays until a new snapshot replaces it.
+    if (cachedTranscript.readMemory() case final cached? when _transcript.cursor < 0) {
+      _seedTail(cached);
+    }
     _compaction = null;
     _commands.removeWhere((_, command) => command is CompactNotice);
     if (client == null) {
@@ -956,23 +996,34 @@ class ChatController extends Notifier<ChatState> {
     // cards forwarded only by the previous watch and settled while it was away.
     // Retire local cards before replay; consent and in-flight answers stay intact.
     _retireHostRequests();
-    if (_cache?.enabled == true && _transcript.cursor < 0) {
-      unawaited(_resumeFromDisk(client, pulse, current));
+    final cachedTranscript = _cachedTranscript;
+    if (cachedTranscript != null && cachedTranscript.enabled && _transcript.cursor < 0) {
+      unawaited(_resumeFromCache(client, pulse, current, cachedTranscript));
       return;
     }
-    final cursor = _cache?.enabled == true && _transcript.cursor > 0 ? _transcript.cursor : null;
+    final cursor = cachedTranscript?.enabled == true && _transcript.cursor > 0 ? _transcript.cursor : null;
     _watch(client, pulse, current, sinceSeq: cursor);
   }
 
   // An empty delta is useful only after its actual base is in memory.
-  Future<void> _resumeFromDisk(DshClient client, RunPulse pulse, bool Function() current) async {
-    final cached = await _cache!.readTranscript(_cacheHostKey, sessionId);
+  Future<void> _resumeFromCache(
+    DshClient client,
+    RunPulse pulse,
+    bool Function() current,
+    RemoteTranscriptLease lease,
+  ) async {
+    final cached = await lease.read();
     if (!current()) return;
-    if (_cache?.enabled == true && cached != null && cached.cursor > 0) {
-      _transcript.seedTail(cached.events);
+    if (lease.enabled && cached != null && cached.cursor >= 0) {
+      _seedTail(cached);
       state = _retained(loading: false);
     }
-    _watch(client, pulse, current, sinceSeq: _cache?.enabled == true && _transcript.cursor > 0 ? _transcript.cursor : null);
+    _watch(client, pulse, current, sinceSeq: lease.enabled && _transcript.cursor > 0 ? _transcript.cursor : null);
+  }
+
+  void _seedTail(RemoteTranscriptTail tail) {
+    _transcript.seedTail(tail.events);
+    _transcriptCompact = tail.compactHistory;
   }
 
   /// This screen already painted the phone's own copy of the conversation.
@@ -983,17 +1034,18 @@ class ChatController extends Notifier<ChatState> {
   /// for it (issue #101): the cached tail, read-only, titled as the list last
   /// knew it. A follow that lands first simply wins.
   Future<void> _seedOfflineTail() async {
-    if (_offlineSeeded || _cache?.enabled != true || _transcript.cursor >= 0) return;
+    if (_offlineSeeded || _cache?.enabled != true) return;
     _offlineSeeded = true;
     final cache = _cache;
     if (cache == null) return;
+    final lease = _cachedTranscript!;
     final owner = _listenOwner;
     final key = _cacheHostKey;
-    final cached = await cache.readTranscript(key, sessionId);
+    final cached = _transcript.cursor < 0 ? await lease.read() : null;
     final rows = await cache.readSessions(key);
     if (!ref.mounted || _client != null || !identical(cache, _cache) || !identical(owner, _listenOwner)) return;
     if (!cache.enabled || key != _cacheHostKey) return;
-    if (cached != null) _transcript.seedTail(cached.events);
+    if (lease.enabled && cached != null && _transcript.cursor < 0) _seedTail(cached);
     _offlineTitle = rows?.where((row) => row.sessionId == sessionId).map((row) => row.title).nonNulls.firstOrNull;
     state = _retained(loading: false, offline: true, title: _offlineTitle);
   }
@@ -1004,7 +1056,7 @@ class ChatController extends Notifier<ChatState> {
           sessionId,
           options: WatchOptions(
             sinceSeq: sinceSeq,
-            resumeHistory: _cache?.enabled == true,
+            resumeHistory: _cachedTranscript?.enabled == true,
             assistantStream: !_quiet,
             includeSyncEvents: true,
             activate: true,
@@ -1049,6 +1101,13 @@ class ChatController extends Notifier<ChatState> {
             final before = reconcile ? _inboxIds() : const <String>{};
             if (event is SessionSnapshotEvent) _trackSnapshotClaims(event.events);
             final changed = _transcript.apply(event);
+            if (event is SessionSnapshotEvent) {
+              _transcriptCompact = switch (_transcriptMode) {
+                RemoteTranscriptMode.unknown || RemoteTranscriptMode.offline => null,
+                _ => _transcriptMode.compactHistory,
+              };
+            }
+            if (event is SessionSnapshotEvent || event is SessionLogEvent) _stageCacheTail();
             if (_awayLong && !_quiet && _transcript.running) scheduleMicrotask(_quietIfRunning);
             if (reconcile) {
               final removed = before.difference(_inboxIds());
@@ -1144,17 +1203,22 @@ class ChatController extends Notifier<ChatState> {
   /// closed between two writes, and the only cost of a skipped write here is
   /// that the next resume starts from a slightly older sequence.
   void _scheduleCacheWrite() {
-    if (_transcript.cursor < 0 || _cache?.enabled != true) return;
+    final cachedTranscript = _cachedTranscript;
+    if (_stagedTail == null || cachedTranscript?.enabled != true) return;
     final now = DateTime.now();
     if (_transcript.cursor > 0 && now.difference(_lastCacheWrite) < const Duration(seconds: 2)) return;
     _lastCacheWrite = now;
-    unawaited(_writeCache());
+    unawaited(cachedTranscript!.persist(_transcript.events, _transcript.cursor));
   }
 
-  Future<void> _writeCache() {
-    final cache = _cache;
-    if (cache == null || _transcript.cursor < 0) return Future.value();
-    return cache.writeTranscript(_cacheHostKey, sessionId, _transcript.events);
+  void _stageCacheTail() {
+    final cachedTranscript = _cachedTranscript;
+    if (cachedTranscript?.enabled != true) return;
+    final events = _transcript.events as SessionLogView;
+    final stamp = (epoch: events.epoch, cursor: _transcript.cursor);
+    if (stamp == _stagedTail) return;
+    _stagedTail = stamp;
+    cachedTranscript!.stage(events, stamp.cursor);
   }
 
   Set<String> _inboxIds() => {for (final q in _transcript.inbox) ?q.requestId};

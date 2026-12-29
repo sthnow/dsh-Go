@@ -134,6 +134,28 @@ enum HostLinkDiagnosticCode {
   remoteHistoryModeChanged,
 }
 
+/// An offline snapshot may survive a transport loss, not a known loss of access.
+bool isCacheAccessRejected(Object? failure) =>
+    failure is HostLinkError &&
+    (switch (failure.kind) {
+          HostLinkErrorKind.hostKeyMismatch ||
+          HostLinkErrorKind.hostKeyUnverified ||
+          HostLinkErrorKind.hostKeyRejected ||
+          HostLinkErrorKind.notLoggedIn ||
+          HostLinkErrorKind.authFailed ||
+          HostLinkErrorKind.loginFailed => true,
+          _ => false,
+        } ||
+        switch (failure.diagnosticCode) {
+          HostLinkDiagnosticCode.remoteMembershipRequired ||
+          HostLinkDiagnosticCode.remoteDeviceNotFound ||
+          HostLinkDiagnosticCode.remoteDeviceRevoked ||
+          HostLinkDiagnosticCode.remoteAccountAuthRequired ||
+          HostLinkDiagnosticCode.remotePeerIdentityMismatch ||
+          HostLinkDiagnosticCode.remoteHostNotTrusted => true,
+          _ => false,
+        });
+
 enum NetworkIpVersion { ipv4, ipv6 }
 
 enum NetworkIceProtocol { udp, tcp }

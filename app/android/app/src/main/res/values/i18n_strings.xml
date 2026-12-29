@@ -50,6 +50,11 @@
     <string name="notify_new_reminder">New reminder</string>
     <string name="live_channel">Live activity</string>
     <string name="live_channel_description">What DSH is doing, waiting on, or doing on the phone, in the status bar and on the lock screen</string>
+    <string name="live_chip_working">Working</string>
+    <string name="live_progress_steps">%1$d/%2$d steps done</string>
+    <string name="live_progress_plan">Plan · %1$d%%</string>
+    <string name="live_unlock_approve">Needs approval · Unlock to review</string>
+    <string name="live_unlock_reply">Waiting for you · Unlock to reply</string>
     <string name="live_chip_phone">Acting</string>
     <string name="live_chip_paused">Paused</string>
     <string name="live_phone_pause">Pause</string>

@@ -281,11 +281,12 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
       'android16' => l10n.liveDiagBackendAndroid16,
       'xiaomi_focus' => l10n.liveDiagBackendFocus,
       'activitykit' => l10n.liveDiagBackendIos,
-      _ => live.focusNeedsEnable
-          ? l10n.liveDiagBackendFocus
-          : live.canPromote
-          ? l10n.liveDiagBackendAndroid16
-          : l10n.liveDiagBackendNone,
+      _ =>
+        live.focusNeedsEnable
+            ? l10n.liveDiagBackendFocus
+            : live.canPromote
+            ? l10n.liveDiagBackendAndroid16
+            : l10n.liveDiagBackendNone,
     };
     final state = live.channelBlocked
         ? l10n.liveDiagChannelMuted
@@ -314,7 +315,8 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
     final system = ref.watch(notifySystemStatusProvider).value ?? const NotifySystemStatus();
     // Unknown until the phone answers: no 「不支持」 flashing up meanwhile.
     final live = ref.watch(liveSystemStatusProvider).value;
-    final ohos = ref.watch(operatingSystemProvider) == 'ohos';
+    final os = ref.watch(operatingSystemProvider);
+    final ohos = os == 'ohos';
     final ios = wordsForIos || ref.watch(operatingSystemProvider) == 'ios';
     // HarmonyOS has no live card in this build, only a plain progress notification.
     // A read that failed says nothing about whether it has one: the switch stays as it is.
@@ -418,6 +420,15 @@ class _NotificationSettingsPageState extends ConsumerState<NotificationSettingsP
               value: prefs.live && liveSupported,
               onChanged: on && liveSupported ? (v) => unawaited(notifier.setLive(v)) : null,
             ),
+            if (os == 'android')
+              SettingsSwitchTile(
+                title: l10n.liveLockScreenTitle,
+                subtitle: l10n.liveLockScreenTitleHint,
+                value: prefs.liveLockScreenTitle,
+                onChanged: on && prefs.live && liveSupported
+                    ? (v) => unawaited(notifier.setLiveLockScreenTitle(v))
+                    : null,
+              ),
           ],
         ),
         SettingsSection(

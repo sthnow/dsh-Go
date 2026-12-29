@@ -289,15 +289,29 @@ class WorkspacePrefs {
 class WorkspacePrefsController extends Notifier<WorkspacePrefs> {
   String _key = '';
   Future<void> _loading = Future.value();
+  SharedPreferences? _prefs;
 
   /// Preferences key of [host]'s view.
   static String keyFor(HostRef host) => 'workspaces.${host.kind.name}.${host.id}';
 
   @override
   WorkspacePrefs build() {
-    final key = keyFor(ref.watch(activeHostProvider));
+    final host = ref.watch(activeHostProvider);
+    final key = keyFor(host);
     _key = key;
-    _loading = _load(key, ref.read(activeHostProvider).isLocal);
+    final prefs = _prefs;
+    // SharedPreferences already holds the per-host keys after the first load.
+    // Read the selected key now so the drawer can admit its exact cached view
+    // on a switch, without ever treating a pending selection as "all".
+    if (!host.isLocal && prefs != null) {
+      _loading = Future.value();
+      try {
+        return _decode(prefs.getString(key));
+      } catch (_) {
+        return const WorkspacePrefs(loaded: true);
+      }
+    }
+    _loading = _load(key, host.isLocal);
     return const WorkspacePrefs();
   }
 
@@ -307,17 +321,22 @@ class WorkspacePrefsController extends Notifier<WorkspacePrefs> {
     return state.selected;
   }
 
+  static WorkspacePrefs _decode(String? raw) =>
+      raw == null ? const WorkspacePrefs(loaded: true) : WorkspacePrefs.fromJson(jsonDecode(raw));
+
   Future<void> _load(String key, bool local) async {
+    final r = ref;
     try {
       final prefs = await SharedPreferences.getInstance();
+      _prefs = prefs;
       final raw = prefs.getString(key);
-      var restored = raw == null ? const WorkspacePrefs(loaded: true) : WorkspacePrefs.fromJson(jsonDecode(raw));
+      var restored = _decode(raw);
       if (local && ContainerPaths.enabled) {
         final paths = await ContainerPaths.load();
         restored = _relocated(restored, paths);
       }
       // The provider may have been disposed while prefs loaded.
-      if (!ref.mounted || _key != key || state.loaded) return;
+      if (!r.mounted || _key != key || state.loaded) return;
       state = restored;
       if (local && ContainerPaths.enabled && raw != null) {
         final migrated = jsonEncode(restored.toJson());
@@ -325,7 +344,7 @@ class WorkspacePrefsController extends Notifier<WorkspacePrefs> {
       }
     } catch (_) {
       // No preferences backend (tests) or a damaged entry: start empty.
-      if (ref.mounted && _key == key && !state.loaded) state = const WorkspacePrefs(loaded: true);
+      if (r.mounted && _key == key && !state.loaded) state = const WorkspacePrefs(loaded: true);
     }
   }
 
@@ -365,7 +384,7 @@ class WorkspacePrefsController extends Notifier<WorkspacePrefs> {
     final key = _key;
     state = next;
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = _prefs ?? await SharedPreferences.getInstance();
       await prefs.setString(key, jsonEncode(next.toJson()));
     } catch (_) {
       // Kept in memory for this run.

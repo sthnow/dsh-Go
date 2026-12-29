@@ -48,6 +48,19 @@ class LaunchScreenSection extends ConsumerStatefulWidget {
 
 class _LaunchScreenSectionState extends ConsumerState<LaunchScreenSection> {
   bool _busy = false;
+  bool _savingAnimation = false;
+
+  Future<void> _setAnimationEnabled(bool enabled) async {
+    if (_savingAnimation) return;
+    setState(() => _savingAnimation = true);
+    try {
+      await ref.read(launchAnimationEnabledProvider.notifier).setEnabled(enabled);
+    } on Object {
+      if (mounted) ScaffoldMessenger.maybeOf(context)?.showBriefNotice(context.l10n.commonFailedTryAgain);
+    } finally {
+      if (mounted) setState(() => _savingAnimation = false);
+    }
+  }
 
   Future<void> _choose() async {
     if (_busy) return;
@@ -81,6 +94,7 @@ class _LaunchScreenSectionState extends ConsumerState<LaunchScreenSection> {
     final custom = ref.watch(customLaunchProvider).value;
     final on = custom != null && custom.on;
     final notifier = ref.read(customLaunchProvider.notifier);
+    final animation = ref.watch(launchAnimationEnabledProvider);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -91,11 +105,18 @@ class _LaunchScreenSectionState extends ConsumerState<LaunchScreenSection> {
           onDefault: () => unawaited(notifier.use(false)),
           onCustom: custom == null
               ? () => unawaited(_choose())
-              : !custom.on
-              ? () => unawaited(notifier.use(true))
-              : custom.fit == LaunchFit.fill
-              ? () => unawaited(showLaunchEditor(context, custom))
-              : () {},
+               : !custom.on
+               ? () => unawaited(notifier.use(true))
+               : custom.fit == LaunchFit.fill
+               ? () => unawaited(showLaunchEditor(context, custom))
+               : () {},
+        ),
+        SettingsSwitchTile(
+          key: const ValueKey('launch-animation-enabled'),
+          title: l10n.launchAnimationEnabled,
+          subtitle: l10n.launchAnimationHint,
+          value: animation.value ?? true,
+          onChanged: animation.isLoading || _savingAnimation ? null : (v) => unawaited(_setAnimationEnabled(v)),
         ),
         ExpandReveal(
           open: on,

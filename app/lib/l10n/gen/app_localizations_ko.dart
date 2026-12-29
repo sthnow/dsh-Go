@@ -17348,7 +17348,13 @@ class L10nKo extends L10n {
   String get launchPreview => '미리보기';
 
   @override
-  String get launchFooter => '이미지/움직이는 이미지는 8 MB 이하, 동영상은 30 MB 이하. 콜드 스타트 시 끝까지 한 번 재생되며 탭하면 건너뛸 수 있어요';
+  String get launchAnimationEnabled => '시작 애니메이션 재생';
+
+  @override
+  String get launchAnimationHint => '끄면 다음에 앱을 실행할 때 앱 내 시작 화면을 건너뛰어요';
+
+  @override
+  String get launchFooter => '이미지/움직이는 이미지는 8 MB 이하, 동영상은 30 MB 이하. 재생 중에 탭하면 건너뛸 수 있어요';
 
   @override
   String get launchChanged => '시작 화면을 변경했어요';
@@ -17652,6 +17658,12 @@ class L10nKo extends L10n {
 
   @override
   String get liveSettingsSwitch => '실시간 알림 표시';
+
+  @override
+  String get liveLockScreenTitle => '잠금 화면에 대화 이름 표시';
+
+  @override
+  String get liveLockScreenTitleHint => '실시간 알림에만 적용되며 시스템 개인정보 보호 설정을 따릅니다. 잠금 중에는 작업 단계, 메시지, 버튼이 숨겨집니다.';
 
   @override
   String get liveSettingsSubtitle => '작업 중이거나 확인을 기다리거나 휴대폰을 제어할 때 상태 표시줄, 잠금 화면, 다이내믹 아일랜드에 진행 상황을 표시해요';
@@ -24600,6 +24612,15 @@ class L10nKo extends L10n {
 
   @override
   String get readListFailed => '업데이트되지 않음 · 이전 결과';
+
+  @override
+  String get remoteCacheData => '원격 데이터 로컬 저장';
+
+  @override
+  String get remoteCacheDataHint => '대화 목록, 최근 메시지와 이미지를 저장합니다. 호환 플러그인은 변경분만 동기화합니다. 끄면 로컬 사본을 삭제합니다.';
+
+  @override
+  String get searchKwRemoteCacheData => '캐시 오프라인 증분 동기화 이미지';
 
   @override
   String get remoteDshMode => '인스턴스 관리';

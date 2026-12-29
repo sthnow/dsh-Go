@@ -26,6 +26,12 @@ void main() {
   });
 
   group('compare', () {
+    test('side-build revisions sort numerically within the same release line', () {
+      expect(v('2.3.3-r.7+20261231').isNewerThan(v('2.3.3-r.6+20261230')), isTrue);
+      expect(v('2.3.3-r.10+20261234').isNewerThan(v('2.3.3-r.9+20261233')), isTrue);
+      expect(v('2.3.3-r.7+20261231').isNewerThan(v('2.3.3+20261229')), isFalse);
+    });
+
     test('numeric, not lexical', () {
       expect(v('1.10.0').isNewerThan(v('1.9.9')), isTrue);
       expect(v('2.0.0').isNewerThan(v('1.99.99')), isTrue);

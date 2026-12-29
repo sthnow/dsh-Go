@@ -46,6 +46,11 @@
     <string name="notify_new_reminder">Nuevo recordatorio</string>
     <string name="live_channel">Actividad en vivo</string>
     <string name="live_channel_description">Muestra en la barra de estado y pantalla de bloqueo lo que DSH está haciendo</string>
+    <string name="live_chip_working">Activo</string>
+    <string name="live_progress_steps">%1$d/%2$d pasos listos</string>
+    <string name="live_progress_plan">Plan · %1$d%%</string>
+    <string name="live_unlock_approve">Pendiente de aprobación · Desbloquea para revisar</string>
+    <string name="live_unlock_reply">Pendiente de respuesta · Desbloquea para responder</string>
     <string name="live_chip_phone">Activo</string>
     <string name="live_chip_paused">Pausa</string>
     <string name="live_phone_pause">Pausar</string>

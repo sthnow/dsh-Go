@@ -35,6 +35,7 @@ void main() {
     test('old Host receives no history RPC when preference is $compact', () async {
       account.compactHistory = compact;
       final client = await account.connectHost(target, muxOptions: _fastMux);
+      expect(client.remoteCarrier!.negotiatedCompactHistory, isFalse, reason: 'an old host cannot negotiate compact');
       final recovered = client.mux.generations.firstWhere((g) => g.number > 1);
       host.dropClients();
       await recovered.timeout(const Duration(seconds: 5));
@@ -46,7 +47,18 @@ void main() {
       expect(account.compactHistory, isFalse, reason: 'compact history is opt-in');
       host.capabilities.add(_compactCapability);
       account.compactHistory = compact;
-      await account.connectHost(target, muxOptions: _fastMux);
+      final client = await account.connectHost(target, muxOptions: _fastMux);
+      final carrier = client.remoteCarrier!;
+      expect(carrier.negotiatedCompactHistory, compact);
+      final user = (await account.currentUser())!;
+      expect(carrier.session!.cacheOwner, (
+        origin: server.url.origin,
+        account: user.account,
+        deviceId: user.deviceId,
+        provider: user.provider,
+        hostKey: target.identityKey!,
+        membershipId: target.membershipId!,
+      ));
       expect(host.historyConfigurations.single.$2, {'compact': compact});
       expect(host.rpcMethods.take(3), ['harness.transport.describe', _configureMethod, 'harness.remote.stream.open']);
     });
@@ -129,8 +141,10 @@ void main() {
       await _eventually(() => snapshots.length == 1);
       account.compactHistory = false;
       expect(host.historyConfigurations, hasLength(1));
+      expect(client.remoteCarrier!.negotiatedCompactHistory, isTrue);
       host.dropClients();
       await _eventually(() => snapshots.length == 2);
+      expect(client.remoteCarrier!.negotiatedCompactHistory, isTrue);
       expect(snapshots.last.isResync, isTrue);
       expect(host.historyConfigurations.map((request) => request.$2), [
         {'compact': true},
@@ -151,6 +165,7 @@ void main() {
       await _eventually(() => !server.peers.containsKey(deviceId));
       final next = await account.connectHost(target, muxOptions: _fastMux);
       expect(identical(next, client), isFalse);
+      expect(next.remoteCarrier!.negotiatedCompactHistory, isFalse);
       expect(host.historyConfigurations.last.$2, {'compact': false});
       expect(host.historyConfigurations.map((request) => request.$1).toSet(), hasLength(3));
     },

@@ -404,6 +404,13 @@ class TimelineMeasure {
 
 const timelineSegments = ['done', 'active', 'pending', 'blocked'];
 
+/// Under 1% of real work still reads 1; only a finished plan reads 100.
+int timelinePercent(double progress) {
+  if (progress >= 1) return 100;
+  if (progress <= 0) return 0;
+  return (progress * 100).floor().clamp(1, 99);
+}
+
 String _remainder(TimelineStatus status) => status == 'active' || status == 'blocked' ? status : 'pending';
 
 /// Every task's and group's measure, the whole tree under the null key; the

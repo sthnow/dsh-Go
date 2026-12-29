@@ -1089,11 +1089,15 @@ class RemoteAccount {
           lastSeenAt: peer.lastSeenAt ?? listing.lastSeenAt,
           identityKey: key,
           pinnedIdentityKey: pin?.identityKey,
-          membershipId: listing.membershipId,
+          membershipId: peer.membershipId,
         );
       }),
     );
   });
+
+  /// The existing local pin, for selecting a read-only offline copy only.
+  /// This does not establish a current membership or connect to a Host.
+  Future<String?> pinnedHostIdentityForCache(String hostId) async => (await _loadPins())[hostId]?.identityKey;
 
   /// Forgets a Host's pinned key, so the next connect trusts (or prompts
   /// for) the key the Server reports. Use after a legitimate Host reinstall.
@@ -1323,7 +1327,17 @@ class RemoteAccount {
     final route = _GatewayRoute(this, credentials, host.id);
     bool cancelled() => isCancelled() || _identity != identity || _credentials?.account != credentials.account;
     try {
-      return await _openHostSessionOnce(host, previous, confirm, historyMode, cancelled, ownerStates, identity, route);
+      return await _openHostSessionOnce(
+        host,
+        previous,
+        confirm,
+        historyMode,
+        cancelled,
+        ownerStates,
+        identity,
+        credentials,
+        route,
+      );
     } on Object catch (error) {
       final exception = _asConnectException(error);
       // A dead cached gateway may never send a migration hint. Let the mux
@@ -1341,6 +1355,7 @@ class RemoteAccount {
     bool Function() isCancelled,
     Stream<RemoteConnectionState> ownerStates,
     _Identity identity,
+    _Credentials credentials,
     _GatewayRoute route,
   ) async {
     final staleToken = previous?.code == 'TOKEN_EXPIRED' || previous?.code == 'AUTH_INVALID';
@@ -1369,7 +1384,8 @@ class RemoteAccount {
 
     // 2. Data plane: direct when enabled and negotiated, else the Relay
     // (refresh once when the token is refused).
-    route.gateway = await route.load() ??
+    route.gateway =
+        await route.load() ??
         await _withToken((current) {
           token = current;
           return api.discoverHostGateway(current, host.id);
@@ -1527,6 +1543,15 @@ class RemoteAccount {
         hasDsh: hasDsh,
         gatewayId: gatewayId,
         transport: transport.mode.name,
+        cacheOwner: (
+          origin: serverUrl.origin,
+          deviceId: credentials.deviceId,
+          account: credentials.account,
+          provider: credentials.provider,
+          hostKey: hostKey,
+          membershipId: peer.membershipId,
+        ),
+        compactHistory: compact,
         networkDiagnostics: snapshot(),
         inspectNetwork: () async {
           if (transport is WebRtcTransport) await transport.inspectNetwork();

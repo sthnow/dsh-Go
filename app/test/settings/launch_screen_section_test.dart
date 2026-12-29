@@ -5,6 +5,7 @@
 //   flutter test --update-goldens test/settings/launch_screen_section_test.dart
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -100,12 +101,7 @@ void main() {
 
   Future<void> pump(WidgetTester tester, {CustomLaunch? stored, Brightness brightness = Brightness.light}) async {
     SharedPreferences.setMockInitialValues({
-      if (stored != null)
-        CustomLaunch.prefsKey:
-            '{"kind":"${stored.kind.name}","path":"${stored.path}",'
-            '"width":${stored.width},"height":${stored.height},"fit":"${stored.fit.name}",'
-            '"backdrop":"${stored.backdrop.name}","on":${stored.on}${stored.edge == null ? '' : ',"edge":${stored.edge}'}'
-            '${stored.poster == null ? '' : ',"poster":"${stored.poster}"'}${stored.audio ? ',"audio":true' : ''}}',
+      if (stored != null) CustomLaunch.prefsKey: jsonEncode(stored.toJson()),
     });
     usePhoneSurface(tester);
     await tester.pumpWidget(
@@ -158,6 +154,29 @@ void main() {
   });
 
   group('choosing', () {
+    testWidgets('launch animation switch persists without changing the custom choice', (tester) async {
+      final path = (await tester.runAsync(() => _photo(dir)))!;
+      await pump(tester, stored: CustomLaunch(kind: LaunchMediaKind.image, path: path, width: 540, height: 960));
+      final prefs = await SharedPreferences.getInstance();
+      final custom = prefs.getString(CustomLaunch.prefsKey);
+      expect((await CustomLaunch.load())?.path, path);
+      final row = find.byKey(const ValueKey('launch-animation-enabled'));
+      expect(row, findsOneWidget);
+      expect(tester.widget<SettingsSwitchTile>(row).value, isTrue);
+      await tester.ensureVisible(row);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SettingsSwitchTile>(row).value, isFalse);
+      await prefs.reload();
+      expect(prefs.getBool('launch_animation_enabled'), isFalse);
+      expect(prefs.getString(CustomLaunch.prefsKey), custom);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      await prefs.reload();
+      expect(prefs.getBool('launch_animation_enabled'), isTrue);
+      expect(File(path).existsSync(), isTrue);
+    });
+
     testWidgets('no picture yet: 默认 in use, the custom phone picks one', (tester) async {
       final handle = tester.ensureSemantics();
       final path = (await tester.runAsync(() => _photo(dir)))!;

@@ -44,6 +44,11 @@
     <string name="notify_new_reminder">새 알림</string>
     <string name="live_channel">실시간 활동</string>
     <string name="live_channel_description">DSH의 작업·대기·휴대폰 제어 상태를 상태 표시줄과 잠금 화면에 표시</string>
+    <string name="live_chip_working">작업 중</string>
+    <string name="live_progress_steps">%1$d/%2$d개 완료</string>
+    <string name="live_progress_plan">계획 진행률 · %1$d%%</string>
+    <string name="live_unlock_approve">확인 대기 중 · 잠금 해제 후 확인</string>
+    <string name="live_unlock_reply">답변 대기 중 · 잠금 해제 후 답변</string>
     <string name="live_chip_phone">제어 중</string>
     <string name="live_chip_paused">일시정지</string>
     <string name="live_phone_pause">일시정지</string>

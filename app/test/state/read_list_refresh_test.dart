@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dsh_app/state/bots_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
@@ -11,6 +12,7 @@ import 'package:dsh_app/state/read_list_cache.dart';
 import 'package:dsh_app/state/read_list_identity.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
+import 'package:dsh_app/remote/cache/remote_data_cache.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -393,6 +395,50 @@ void main() {
     registry.set(const WorkspacesState());
     await c.read(sessionsProvider.future);
     expect(c.read(drawerScopeProvider)!.sessions.map((row) => row.sessionId), ['A-1']);
+  });
+
+  test('connected cold start shows the disk session list while the live list is pending', () async {
+    final root = await Directory.systemTemp.createTemp('connected-list-cache-test');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final identity = ReadListIdentity.of(['profile-a']);
+    final hostKey = RemoteDataCache.scopedKey(HostRef.local, identity);
+    final disk = RemoteDataCache(enabled: true, root: () async => root);
+    await disk.writeSessions(hostKey, [
+      SessionSummary.fromJson({
+        'sessionId': 'cached-1',
+        'updatedAt': 1793000000000,
+        'running': false,
+        'blank': false,
+        'agentAvailable': false,
+        'projections': {'values': {'title': 'Cached title'}},
+      }),
+    ]);
+    host.paused.add('sessions');
+    c.dispose();
+    await host.client.mux.ready();
+    c = ProviderContainer(
+      overrides: [
+        ...listOverrides(host, identity: identity),
+        readListLiveConnectionProvider.overrideWithValue(host.connection),
+        remoteDataCacheProvider.overrideWithValue(disk),
+        remoteCacheScopeProvider.overrideWithValue(hostKey),
+      ],
+    );
+    c.listen(cachedSessionRowsProvider, (_, _) {});
+    c.listen(sessionsProvider, (_, _) {});
+    for (var i = 0; i < 20; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await c.pump();
+      if (c.read(cachedSessionRowsProvider).hasValue) break;
+    }
+
+    expect(c.read(cachedSessionRowsProvider).value, hasLength(1));
+    final scope = c.read(drawerScopeProvider);
+    expect(scope, isNotNull);
+    expect(scope!.readOnly, isTrue);
+    expect(scope.sessions.single.title, 'Cached title');
   });
 
   test('an oversize fresh drawer stays complete and invalidates its older cache', () async {

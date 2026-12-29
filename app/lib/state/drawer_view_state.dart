@@ -573,10 +573,24 @@ final _externalUnindexedProvider = Provider<Set<String>>((ref) {
   return <String>{};
 });
 
-final cachedSessionRowsProvider = FutureProvider.autoDispose<List<SessionSummary>>((ref) async {
+({RemoteDataCache cache, String scope}) _watchDiskViews(Ref ref) {
   final cache = ref.watch(remoteDataCacheProvider);
   final scope = ref.watch(remoteCacheScopeProvider);
+  final sub = cache.sessionViewChanges.where((key) => key == scope).listen((_) {
+    if (ref.mounted) ref.invalidateSelf();
+  });
+  ref.onDispose(() => unawaited(sub.cancel()));
+  return (cache: cache, scope: scope);
+}
+
+final cachedSessionRowsProvider = FutureProvider.autoDispose<List<SessionSummary>>((ref) async {
+  final (:cache, :scope) = _watchDiskViews(ref);
   return await cache.readSessions(scope) ?? const [];
+});
+
+final _cachedWorkspaceViewProvider = FutureProvider.autoDispose.family<RemoteSessionView?, String>((ref, id) {
+  final (:cache, :scope) = _watchDiskViews(ref);
+  return cache.readWorkspaceView(scope, id);
 });
 
 /// Null until the list (and a selected workspace's members) have arrived.
@@ -597,42 +611,66 @@ final drawerScopeProvider = Provider<DrawerScope?>((ref) {
   final validSource = all != null && cache.current(all, identity, connection?.client);
   final activity = cache.refresh(ReadListKind.sessions, identity, all);
   final readOnly = sessions.isLoading || sessions.hasError || activity?.pending == true || activity?.failed == true;
-  final status = sessions.hasError || activity?.failed == true
+  final status =
+      sessions.hasError ||
+          activity?.failed == true ||
+          prefs.selected != null && registry.status == WorkspacesStatus.failed
       ? ReadListStatus.failed
       : connection == null
       ? ReadListStatus.offline
       : ReadListStatus.updating;
   final pending = ref.watch(workspaceFilterPendingProvider);
-  final workspaceKnown = prefs.selected == null || registryCurrent && registry.ready && workspace != null;
+  final hasRegistry = registryCurrent && registry.ready;
+  final selected = prefs.selected;
+  final workspaceKnown = selected == null || hasRegistry && workspace != null;
   if (!validSource || pending || !workspaceKnown || cache.origin(all) != null && !prefs.loaded) {
+    final archived = hasRegistry ? registry.archivedSessionIds.toSet() : const <String>{};
+    List<SessionSummary> withoutArchived(List<SessionSummary> rows) => archived.isEmpty
+        ? rows
+        : [
+            for (final row in rows)
+              if (!archived.contains(row.sessionId)) row,
+          ];
     final cached = cache.get<CachedSessions>(key);
     if (cached == null) {
-      // Nothing from this run. With the host away the phone's own copy of the
-      // host-wide list is still readable (issue #101): one flat list, no
-      // folders, no DS Bot split, no workspace scope — those need the host's
-      // registry. A selected workspace therefore shows nothing rather than
-      // rows it cannot prove belong to it.
-      final rows = connection == null && prefs.selected == null ? ref.watch(cachedSessionRowsProvider).asData?.value : null;
+      if (!prefs.loaded) return null;
+      if (selected != null) {
+        final result = ref.watch(_cachedWorkspaceViewProvider(selected));
+        final view = result.isLoading ? null : result.asData?.value;
+        if (view == null ||
+            hasRegistry && (workspace == null || readWorkspaceVersion(workspace) != view.workspaceVersion)) {
+          return null;
+        }
+        return DrawerScope(
+          sessions: withoutArchived(view.sessions),
+          bots: const [],
+          scoped: true,
+          readOnly: true,
+          status: status,
+          workspaceLabel: view.label,
+        );
+      }
+      final keptRows = ref.watch(cachedSessionRowsProvider);
+      final rows = keptRows.isLoading ? null : keptRows.asData?.value;
       if (rows == null) return null;
       final kept = [
-        for (final row in rows)
+        for (final row in withoutArchived(rows))
           if (!row.blank && !row.isSubagent) row,
       ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       if (kept.isEmpty) return null;
-      return DrawerScope(sessions: kept, bots: const [], scoped: false, readOnly: true, status: ReadListStatus.offline);
+      return DrawerScope(sessions: kept, bots: const [], scoped: false, readOnly: true, status: status);
     }
     // Once a registry is known, deletion or a changed path/membership version
     // invalidates the old projection. Offline, only the exact last confirmed
     // selected workspace may be shown; never fall back to all sessions.
-    if (prefs.selected != null &&
-        registryCurrent &&
-        registry.ready &&
+    if (selected != null &&
+        hasRegistry &&
         (workspace == null || readWorkspaceVersion(workspace) != cached.workspaceVersion)) {
       return null;
     }
     return DrawerScope(
-      sessions: cached.sessions,
-      bots: cached.bots,
+      sessions: withoutArchived(cached.sessions),
+      bots: withoutArchived(cached.bots),
       scoped: cached.scoped,
       readOnly: true,
       status: status,
@@ -646,9 +684,7 @@ final drawerScopeProvider = Provider<DrawerScope?>((ref) {
     if (isExternalColdSession(s)) externalUnindexed.add(s.sessionId);
   }
   final members = workspace?.sessionIds.toSet();
-  final claimed = workspace == null
-      ? const <String>{}
-      : {for (final w in registry.workspaces) ...w.sessionIds};
+  final claimed = workspace == null ? const <String>{} : {for (final w in registry.workspaces) ...w.sessionIds};
   final archived = registryCurrent && registry.ready ? registry.archivedSessionIds.toSet() : const <String>{};
   final inScope = [
     for (final s in all)

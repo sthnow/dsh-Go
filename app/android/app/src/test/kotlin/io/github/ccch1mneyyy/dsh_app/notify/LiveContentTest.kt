@@ -82,6 +82,13 @@ class LiveContentTest {
         assertFalse(c.canApprove)
     }
 
+    @Test fun anExplicitStopIsTerminalNotFailedOrRunning() {
+        val stopped = LiveContent.fromMap(running + ("kind" to "stopped"))
+        assertEquals("stopped", stopped?.kind?.wire)
+        assertTrue(stopped?.ending == true)
+        assertFalse(stopped?.canStop == true)
+    }
+
     @Test fun canStopFollowsDartEligibilityFlagAndNonBlankTarget() {
         // Legacy callers omitting canStop default to allowed when host & sessionId are present.
         val defaultAllowed = LiveContent.fromMap(running)!!
@@ -154,15 +161,20 @@ class LiveContentTest {
         assertEquals(LiveContent.CHIP_MAX, c.chip!!.length)
     }
 
-    @Test fun aRunsChipShowsItsClockAndTheRestTheirWords() {
+    @Test fun runChipUsesShortStatusEvenWhenItsCardHasAClock() {
         val run = LiveContent.fromMap(running)!!
-        assertNull(run.chipWords)
-        assertEquals("工作中", run.copy(sinceMs = null).chipWords)
+        assertEquals("工作中", run.chipWords)
+        assertEquals("执行中", run.copy(focusChip = "执行中").chipWords)
         assertEquals("待确认", run.copy(kind = LiveContent.Kind.WAITING, chip = "待确认").chipWords)
         val done = run.copy(kind = LiveContent.Kind.DONE, chip = "完成")
         assertEquals("完成", done.chipWords)
         assertTrue(done.ending)
         assertFalse(done.busy)
+    }
+
+    @Test fun missingPublicTextDoesNotExposeTheConversationTitle() {
+        val run = LiveContent.fromMap(running - "publicText")!!
+        assertEquals("", run.publicText)
     }
 
     @Test fun phoneControlOutranksTheAgent() {

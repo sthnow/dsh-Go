@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -211,6 +212,8 @@ object LiveActivity {
 
     const val ACTION_LIVE_STOP = "io.github.ccch1mneyyy.dsh_app.LIVE_STOP"
     const val ACTION_LIVE_APPROVAL = "io.github.ccch1mneyyy.dsh_app.LIVE_APPROVAL"
+    const val ACTION_LIVE_RESULT_DISMISS = "io.github.ccch1mneyyy.dsh_app.LIVE_RESULT_DISMISS"
+    const val EXTRA_LIVE_RESULT = "dsh.notify.liveResult"
 
     private const val PREFS = "dsh_live"
     private const val K_ENABLED = "enabled"
@@ -218,7 +221,7 @@ object LiveActivity {
     internal const val RESULT_HOLD_MS = 2_200L
     private const val REFRESH_MS = 4 * 60_000L
     private const val TIMEOUT_MS = 10 * 60_000L
-    private const val ENDING_TIMEOUT_MS = 15_000L
+    private const val RESULT_PROMOTION_MS = 60_000L
     private const val APPROVAL_TIMEOUT_MS = 20_000L
     private const val PORTRAIT_DP = 64
     private const val ISLAND_TTL_MS = 60_000L
@@ -231,6 +234,7 @@ object LiveActivity {
         val locked: Boolean,
         val processingApproval: Boolean,
         val color: Int,
+        val ongoing: Boolean,
     )
 
     private val handler: Handler by lazy { Handler(HandlerThread("dsh-live").apply { start() }.looper) }
@@ -248,6 +252,7 @@ object LiveActivity {
     private var posted = true
     private var postedAt = 0L
     private var holdScheduled = false
+    private val results = LiveResultDismissal(RESULT_PROMOTION_MS)
     private var phoneTask = 0L
     private var phoneSince = 0L
     private var portraitKey: String? = null
@@ -258,8 +263,8 @@ object LiveActivity {
     private var pendingApprovalId: String? = null
     private var approvalTimeout: Runnable? = null
 
-    private val unlockLock = Any()
-    private var unlockReceiver: BroadcastReceiver? = null
+    // Live thread only; kept while a card is posted so it can also redact on screen-off.
+    private var screenReceiver: BroadcastReceiver? = null
 
     /** The app DSH works in and its icon as the island shows it (the floating bar found it; [setPhoneIcon]). */
     @Volatile private var phoneIcon: Pair<String, Bitmap>? = null
@@ -280,6 +285,15 @@ object LiveActivity {
     private val repost = Runnable {
         shownKey = null
         apply()
+    }
+    private val demoteResult = Runnable { apply() }
+
+    /** A tap/swipe can outlive its card. Never cancel a different result or a running card. */
+    fun dismissResult(context: Context, resultId: String) {
+        attach(context)
+        handler.post {
+            if (agent?.resultId == resultId && results.dismiss(resultId)) apply()
+        }
     }
 
     /**
@@ -458,7 +472,8 @@ object LiveActivity {
 
     /** Handles a Stop button tap from the running live activity (BroadcastReceiver on main thread). */
     fun receiveStop(context: Context, intent: Intent) {
-        attach(context)
+        val ctx = attach(context)
+        if (isLocked(ctx)) return
         val host = intent.getStringExtra("host")?.takeIf { it.isNotEmpty() } ?: return
         val sessionId = intent.getStringExtra("sessionId")?.takeIf { it.isNotEmpty() } ?: return
         NotifyPlugin.emitLiveStop(host, sessionId)
@@ -574,8 +589,9 @@ object LiveActivity {
     private fun nm(ctx: Context) = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     private fun isLocked(ctx: Context): Boolean = runCatching {
-        (ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked == true
-    }.getOrDefault(false)
+        ctx.getSystemService(PowerManager::class.java)?.isInteractive != true ||
+            ctx.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
+    }.getOrDefault(true)
 
     /** Notifications are allowed and the live channel is above 最低 (a minimum-importance channel is never promoted to the island). */
     private fun posts(ctx: Context): Boolean = runCatching {
@@ -607,10 +623,22 @@ object LiveActivity {
             shownKey = null
         }
         checkIsland(ctx, fresh = forced)
-        val permitted = enabled(ctx) && (canPromote(ctx) || XiaomiFocus.allowed(ctx))
-        val content = if (permitted) LiveContent.pick(phoneContent(ctx), agent) else null
+        val promotable = canPromote(ctx) || XiaomiFocus.allowed(ctx)
+        val permitted = enabled(ctx) && promotable
+        val candidate = agent
+        val resultId = candidate?.resultId
+        val now = SystemClock.elapsedRealtime()
+        val resultAllowed = resultId != null && enabled(ctx) && posts(ctx) && results.offer(resultId, now, permitted)
+        // Once offered, the result can remain as an ordinary card when promotion is unavailable.
+        val content = when {
+            permitted -> LiveContent.pick(phoneContent(ctx), candidate?.takeIf { !it.ending || resultAllowed })
+            resultAllowed -> candidate
+            else -> null
+        }
         if (content == null) {
-            when (decideNullTransition(permitted, explicitClear, shown, fromHoldTimeout)) {
+            // Do not keep a private card across screen-off during the short result hold.
+            val redactHeld = shownKey?.locked == false && isLocked(ctx)
+            when (decideNullTransition(permitted, explicitClear || redactHeld, shown, fromHoldTimeout)) {
                 LiveNullAction.HOLD -> {
                     if (!holdScheduled) {
                         holdScheduled = true
@@ -621,7 +649,8 @@ object LiveActivity {
                 LiveNullAction.CANCEL_NOW -> {
                     cancelHold()
                     handler.removeCallbacks(repost)
-                    unwatchUnlock(ctx)
+                    handler.removeCallbacks(demoteResult)
+                    unwatchScreen(ctx)
                     clearPendingApproval()
                     if (posted) nm(ctx).cancel(ID)
                     posted = false
@@ -640,25 +669,32 @@ object LiveActivity {
             }
             content.requestId != null && content.requestId == pendingApprovalId
         }
+        watchScreen(ctx)
         val locked = isLocked(ctx)
         val color = content.accentArgb ?: ThemeAccent.notificationColor(ctx)
-        val renderKey = RenderKey(content, locked, processingApproval, color)
+        val promotionLeft = content.resultId?.let { results.promotionLeftMs(it, now) } ?: 0L
+        val ongoing = !content.ending || (permitted && promotionLeft > 0)
+        val renderKey = RenderKey(content, locked, processingApproval, color, ongoing)
         if (!forced && renderKey == shownKey) return
-        val ok = runCatching { post(ctx, content, locked, processingApproval, color) }
+        val ok = runCatching { post(ctx, content, locked, processingApproval, color, ongoing) }
             .onFailure { err -> Log.w(TAG, "post live activity failed (kind=${content.kind.wire})", err) }
             .isSuccess
-        if (!ok) return
+        if (!ok) {
+            if (locked && shownKey?.locked == false) {
+                nm(ctx).cancel(ID)
+                posted = false
+                shownKey = null
+            }
+            return
+        }
         posted = true
         shown = content
         shownKey = renderKey
         postedAt = SystemClock.elapsedRealtime()
-        if (locked && (content.canApprove || XiaomiFocus.allowed(ctx))) {
-            watchUnlock(ctx)
-        } else {
-            unwatchUnlock(ctx)
-        }
         handler.removeCallbacks(repost)
+        handler.removeCallbacks(demoteResult)
         if (!content.ending) handler.postDelayed(repost, REFRESH_MS)
+        else if (ongoing) handler.postDelayed(demoteResult, promotionLeft)
     }
 
     private fun phoneContent(ctx: Context): LiveContent? {
@@ -695,52 +731,48 @@ object LiveActivity {
         locked: Boolean,
         processingApproval: Boolean,
         color: Int,
+        ongoing: Boolean,
     ) {
         val nm = nm(ctx)
         ensureChannel(ctx, nm, localeOverride = c.locale)
-        // Phone control shows the app DSH works in; otherwise the pet doing what the activity says.
-        val picture = c.iconApp?.let { app -> phoneIcon?.takeIf { it.first == app }?.second }
-            ?: c.packId?.let { portraitOf(ctx, it, c.mood) }
-        val bodyText = if (processingApproval) {
-            AppStrings.getForLocale(ctx, c.locale, R.string.notify_action_processing)
-        } else {
-            c.text
+        val working = AppStrings.getForLocale(ctx, c.locale, R.string.live_chip_working)
+        val progressLine = c.taskProgress?.let { p ->
+            if (p.isTimeline) AppStrings.getForLocale(ctx, c.locale, R.string.live_progress_plan, p.value)
+            else AppStrings.getForLocale(ctx, c.locale, R.string.live_progress_steps, p.value, p.max)
         }
+        val unlock = if (c.kind == LiveContent.Kind.WAITING) AppStrings.getForLocale(ctx, c.locale,
+            if (c.question) R.string.live_unlock_reply else R.string.live_unlock_approve) else null
+        val publicView = LivePresentation.of(c, locked = true, workingLabel = working, progressLine = progressLine, unlockHint = unlock)
+        val processing = if (processingApproval) AppStrings.getForLocale(ctx, c.locale, R.string.notify_action_processing) else null
+        val visible = if (locked && !c.showLockedTitle) publicView else
+            LivePresentation.of(c, locked, working, processing, progressLine, c.showLockedTitle, unlock)
+        // Only a phone task uses a context-specific image; no private artwork on the lock screen.
+        val phone = c.kind == LiveContent.Kind.PHONE
+        val picture = if (locked || !phone) null else {
+            c.iconApp?.let { app -> phoneIcon?.takeIf { it.first == app }?.second }
+                ?: c.packId?.let { portraitOf(ctx, it, c.mood) }
+        }
+        val detailIcon = picture?.let(Icon::createWithBitmap) ?: Icon.createWithResource(ctx, R.mipmap.ic_launcher_round)
         val badgeSubText = if (processingApproval) null else liveBadgeSubText(c.badgeCount, locked)
-        val expandedBody = formatLiveExpandedBody(bodyText, c.badgeCount, locked, processingApproval)
+        val expandedBody = formatLiveExpandedBody(visible.body, c.badgeCount, locked, processingApproval)
         val builder = Notification.Builder(ctx, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_dsh)
+            .setSmallIcon(R.drawable.ic_stat_dsh_live)
             .setColor(color)
-            .setContentTitle(PhoneNotificationMarker.label(c.title))
-            .setContentText(bodyText.ifEmpty { null })
-            .setOngoing(true)
+            .setContentTitle(PhoneNotificationMarker.label(visible.title))
+            .setContentText(visible.body.ifEmpty { null })
+            .setOngoing(ongoing)
             .setOnlyAlertOnce(true)
-            .setCategory(if (c.busy) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
+            .setCategory(if (visible.hasBar) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setPublicVersion(publicVersion(ctx, c, color))
-            .setContentIntent(openIntent(ctx, c))
-            .setTimeoutAfter(if (c.ending) ENDING_TIMEOUT_MS else TIMEOUT_MS)
-            .addExtras(Bundle().apply { putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true) })
+            .setPublicVersion(publicVersion(ctx, c, publicView, color, ongoing))
+            .setContentIntent(openIntent(ctx, if (locked && !c.ending) null else c))
+            .addExtras(Bundle().apply { putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, ongoing) })
+        if (!c.ending) builder.setTimeoutAfter(TIMEOUT_MS)
+        c.resultId?.let { builder.setDeleteIntent(resultDeleteIntent(ctx, it)) }
         badgeSubText?.let(builder::setSubText)
-        val since = c.sinceMs
-        if (since != null && !c.ending) builder.setWhen(since).setShowWhen(true).setUsesChronometer(true) else builder.setShowWhen(false)
-        picture?.let(builder::setLargeIcon)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-            builder.setStyle(
-                if (c.busy) {
-                    Notification.ProgressStyle()
-                        .setProgressSegments(listOf(Notification.ProgressStyle.Segment(1).setColor(color)))
-                        .setProgressIndeterminate(true)
-                } else {
-                    Notification.BigTextStyle().bigText(expandedBody)
-                },
-            )
-            c.chipWords?.let(builder::setShortCriticalText)
-        } else if (c.busy) {
-            builder.setProgress(0, 0, true)
-        } else {
-            builder.setStyle(Notification.BigTextStyle().bigText(expandedBody))
-        }
+        applyClock(builder, c)
+        if (!locked && (!phone || picture != null)) builder.setLargeIcon(detailIcon)
+        applyStyle(builder, visible, expandedBody, color)
 
         val focusActions = ArrayList<Pair<XiaomiFocus.ActionRef, Notification.Action>>(2)
         fun registerAction(plainTitle: String, action: Notification.Action) {
@@ -750,6 +782,7 @@ object LiveActivity {
         }
 
         when {
+            !visible.showActions -> Unit
             c.kind == LiveContent.Kind.PHONE && c.phoneTaskId != null -> {
                 // 暂停 / 继续 first, as on the floating bar; 停止 after it.
                 val pause = PendingIntent.getService(
@@ -768,9 +801,11 @@ object LiveActivity {
             c.canStop && !c.host.isNullOrBlank() && !c.sessionId.isNullOrBlank() -> {
                 val stopLabel = AppStrings.getForLocale(ctx, c.locale, R.string.overlay_stop)
                 val stopPi = liveStopIntent(ctx, c.host, c.sessionId)
-                registerAction(stopLabel, Notification.Action.Builder(null, PhoneNotificationMarker.label(stopLabel), stopPi).build())
+                val stopAction = Notification.Action.Builder(null, PhoneNotificationMarker.label(stopLabel), stopPi)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) stopAction.setAuthenticationRequired(true)
+                registerAction(stopLabel, stopAction.build())
             }
-            c.canApprove && !locked && !processingApproval -> {
+            c.canApprove && !processingApproval -> {
                 val declineLabel = c.declineLabel ?: AppStrings.getForLocale(ctx, c.locale, R.string.notify_decline)
                 val approveLabel = c.approveLabel ?: AppStrings.getForLocale(ctx, c.locale, R.string.notify_allow_once)
                 for ((idx, pair) in listOf(declineLabel to "rejected", approveLabel to "allowed-once").withIndex()) {
@@ -786,8 +821,16 @@ object LiveActivity {
             }
         }
 
-        val icon = picture?.let(Icon::createWithBitmap) ?: Icon.createWithResource(ctx, R.mipmap.ic_launcher)
-        XiaomiFocus.apply(ctx, builder, c, icon, locked = locked, actions = focusActions)
+        if (ongoing) {
+            // Vendor templates are not guaranteed to respect Android's publicVersion.
+            val focusContent = c.copy(
+                title = if (locked || c.kind == LiveContent.Kind.PHONE) c.title else visible.title,
+                text = if (c.kind == LiveContent.Kind.PHONE) c.text else visible.body,
+                publicText = publicView.body,
+                focusChip = visible.shortStatus,
+            )
+            XiaomiFocus.apply(ctx, builder, focusContent, detailIcon, locked = locked, actions = focusActions)
+        }
         val notification = builder.build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             lastPromotable = runCatching {
@@ -797,30 +840,64 @@ object LiveActivity {
         nm.notify(ID, notification)
     }
 
-    /** The lock screen's version when it hides sensitive content: no title, no line. */
-    private fun publicVersion(ctx: Context, c: LiveContent, color: Int): Notification {
+    private fun applyStyle(builder: Notification.Builder, view: LivePresentation, body: String, color: Int) {
+        val progress = view.progress
+        val max = progress?.max ?: 1
+        val value = progress?.value ?: 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            builder.setShortCriticalText(view.shortStatus)
+            if (view.hasBar && !(view.pausedBar && view.showActions)) {
+                builder.setStyle(Notification.ProgressStyle()
+                    .setProgressSegments(listOf(Notification.ProgressStyle.Segment(max).setColor(color)))
+                    .setProgressIndeterminate(view.indeterminate)
+                    .apply { if (!view.indeterminate) setProgress(value) })
+                return
+            }
+        }
+        if (view.hasBar) builder.setProgress(max, value, view.indeterminate)
+        // Preserve the full question/approval and actions even on system layouts that omit this static bar.
+        if (!view.hasBar || view.pausedBar) builder.setStyle(Notification.BigTextStyle().bigText(body))
+    }
+
+    /** Also supply a safe version to SystemUI throughout the unlocked-to-locked transition. */
+    private fun publicVersion(ctx: Context, c: LiveContent, view: LivePresentation, color: Int, ongoing: Boolean): Notification {
         val builder = Notification.Builder(ctx, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_dsh)
+            .setSmallIcon(R.drawable.ic_stat_dsh_live)
             .setColor(color)
-            .setContentTitle(PhoneNotificationMarker.label(AppStrings.APP_NAME))
-            .setContentText(c.publicText)
-            .setOngoing(true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) c.chipWords?.let(builder::setShortCriticalText)
+            .setContentTitle(PhoneNotificationMarker.label(view.title))
+            .setContentText(view.body)
+            .setOngoing(ongoing)
+        applyClock(builder, c)
+        applyStyle(builder, view, view.body, color)
         return builder.build()
     }
 
-    private fun openIntent(ctx: Context, c: LiveContent): PendingIntent {
+    private fun applyClock(builder: Notification.Builder, c: LiveContent) {
+        val since = c.sinceMs
+        if (since != null && !c.ending) builder.setWhen(since).setShowWhen(true).setUsesChronometer(true)
+        else builder.setShowWhen(false)
+    }
+
+    private fun openIntent(ctx: Context, c: LiveContent?): PendingIntent {
         // Phone control: 回到 DSH Go, pausing a task on the person's own screen first.
-        if (c.kind == LiveContent.Kind.PHONE && c.phoneTaskId != null) {
+        if (c?.kind == LiveContent.Kind.PHONE && c.phoneTaskId != null) {
             return PendingIntent.getService(ctx, ID + 2, DshService.phoneBackIntent(ctx, c.phoneTaskId), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
-        val session = c.sessionId
-        val host = c.host
-        if (session != null && host != null) return ChatNotifier(ctx).sessionIntent(session, host, "live", c.eventId, ID)
+        val session = c?.sessionId
+        val host = c?.host
+        if (session != null && host != null) return ChatNotifier(ctx).sessionIntent(session, host, "live", c.eventId, ID, c.resultId)
         return PendingIntent.getActivity(
             ctx, ID, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+    }
+
+    private fun resultDeleteIntent(ctx: Context, resultId: String): PendingIntent {
+        val intent = Intent(ctx, NotifyActionReceiver::class.java)
+            .setAction(ACTION_LIVE_RESULT_DISMISS)
+            .setData(Uri.Builder().scheme("dsh-notify").authority("live-result").appendPath(resultId).build())
+            .putExtra(EXTRA_LIVE_RESULT, resultId)
+        return PendingIntent.getBroadcast(ctx, ID, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
     private fun liveStopIntent(ctx: Context, host: String, sessionId: String): PendingIntent {
@@ -858,37 +935,32 @@ object LiveActivity {
         return PendingIntent.getBroadcast(ctx, requestCode, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    private fun watchUnlock(ctx: Context) {
-        synchronized(unlockLock) {
-            if (unlockReceiver != null) return
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) {
-                    val appCtx = context.applicationContext
-                    unwatchUnlock(appCtx)
-                    forceNext = true
-                    refresh(appCtx, immediate = true)
-                }
+    private fun watchScreen(ctx: Context) {
+        if (screenReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                refresh(context, immediate = true)
             }
-            val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
-            val registered = runCatching {
-                if (Build.VERSION.SDK_INT >= 33) {
-                    ctx.applicationContext.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-                } else {
-                    @Suppress("UnspecifiedRegisterReceiverFlag")
-                    ctx.applicationContext.registerReceiver(receiver, filter)
-                }
-            }.isSuccess
-            if (registered) unlockReceiver = receiver
         }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        val registered = runCatching {
+            if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                ctx.registerReceiver(receiver, filter)
+            }
+        }.isSuccess
+        if (registered) screenReceiver = receiver
     }
 
-    private fun unwatchUnlock(ctx: Context) {
-        val receiver = synchronized(unlockLock) {
-            val current = unlockReceiver
-            unlockReceiver = null
-            current
-        } ?: return
-        runCatching { ctx.applicationContext.unregisterReceiver(receiver) }
+    private fun unwatchScreen(ctx: Context) {
+        val receiver = screenReceiver ?: return
+        screenReceiver = null
+        runCatching { ctx.unregisterReceiver(receiver) }
     }
 
     /** The pet doing what the activity says, in the shade and in HyperOS's island. */

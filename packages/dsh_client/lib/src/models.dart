@@ -627,6 +627,11 @@ class SessionSummary {
   factory SessionSummary.fromJson(Object? json) {
     final map = asMapOrEmpty(json);
     final hints = asMap(map['projections']);
+    final topLevelTitle = asString(map['title']);
+    final decodedProjections = hints == null ? SessionProjections.empty : SessionProjections.fromJson(hints);
+    final projections = topLevelTitle != null && !decodedProjections.has('title')
+        ? SessionProjections(decodedProjections.asOfSeq, {...decodedProjections.values, 'title': topLevelTitle})
+        : decodedProjections;
     return SessionSummary(
       sessionId: asString(map['sessionId']) ?? '',
       updatedAt: asEpochMs(map['updatedAt']) ?? DateTime.fromMillisecondsSinceEpoch(0),
@@ -636,7 +641,7 @@ class SessionSummary {
       cwd: asString(map['cwd']),
       parentSessionId: asString(map['parentSessionId']),
       origin: asString(map['origin']),
-      projections: hints == null ? SessionProjections.empty : SessionProjections.fromJson(hints),
+      projections: projections,
       projectionsKind: asString(hints?['kind']),
       raw: map,
     );
@@ -1290,11 +1295,7 @@ final class SessionSnapshotEvent extends DshEvent {
   /// Local follow ownership; absent for snapshots decoded outside a watch.
   final SessionFollowEpoch? followEpoch;
 
-  SessionSnapshotEvent withEvents(
-    List<SessionLogEvent> events, {
-    SessionFollowEpoch? followEpoch,
-    bool? isResync,
-  }) =>
+  SessionSnapshotEvent withEvents(List<SessionLogEvent> events, {SessionFollowEpoch? followEpoch, bool? isResync}) =>
       SessionSnapshotEvent(
         sessionId: sessionId,
         header: header,

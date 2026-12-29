@@ -12,6 +12,8 @@ import '../pets/pet_signals.dart';
 import '../pets/pet_state.dart';
 import 'android_features.dart';
 import 'appearance_state.dart';
+import 'live_results.dart';
+import 'live_task_progress.dart';
 import 'locale_state.dart';
 import 'notify_state.dart';
 
@@ -28,15 +30,19 @@ final liveActivityProvider = Provider<LiveActivity?>((ref) {
   final titles = ref.watch(_liveTitlesProvider);
   learnLiveTitles(titles, signals.runs, focus: signals.focus);
   final prefs = ref.watch(notifyPrefsProvider);
+  final android = ref.watch(operatingSystemProvider) == 'android';
+  final result = android ? ref.watch(androidLiveResultProvider) : null;
   return liveActivityOf(
-    pet: ref.watch(petStateProvider),
-    runs: signals.runs,
-    pending: signals.pending,
-    focus: signals.focus,
-    titles: titles,
-    showDone: prefs.done,
-    showFailed: prefs.failed,
-  );
+        pet: ref.watch(petStateProvider),
+        runs: signals.runs,
+        pending: signals.pending,
+        focus: signals.focus,
+        titles: titles,
+        showDone: prefs.done,
+        showFailed: prefs.failed,
+        android: android,
+      ) ??
+      result?.activity;
 });
 
 /// What `dsh/notify` is told: off with notifications or the switch, else the
@@ -67,7 +73,9 @@ final livePushProvider = Provider<LivePush>((ref) {
     canStop: canStop,
     accentArgb: accentArgb,
     badgeCount: activity?.badgeCount,
+    taskProgress: os == 'android' ? liveTaskProgressOf(ref, activity) : null,
     locale: locale,
+    showLockedTitle: os == 'android' ? ref.watch(notifyPrefsProvider.select((p) => p.liveLockScreenTitle)) : null,
   );
 });
 

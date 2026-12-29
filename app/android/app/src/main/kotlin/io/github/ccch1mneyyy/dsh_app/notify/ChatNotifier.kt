@@ -391,6 +391,8 @@ class ChatNotifier(private val app: Context) {
             "kind" to intent.getStringExtra(EXTRA_KIND),
             "eventId" to intent.getStringExtra(EXTRA_EVENT),
         )
+        if (ok && tap["kind"] == "live") intent.getStringExtra(LiveActivity.EXTRA_LIVE_RESULT)
+            ?.let { LiveActivity.dismissResult(app, it) }
         intent.action = null
         intent.replaceExtras(Bundle())
         // MainActivity is exported: only intents carrying our secret are taps of ours.
@@ -494,7 +496,7 @@ class ChatNotifier(private val app: Context) {
      * secret [takeTap] checks). Full route data distinguishes PendingIntents even when their
      * [requestCode] hashes collide; extras alone do not participate in identity.
      */
-    fun sessionIntent(sessionId: String, host: String, kind: String, eventId: String?, requestCode: Int): PendingIntent {
+    fun sessionIntent(sessionId: String, host: String, kind: String, eventId: String?, requestCode: Int, liveResultId: String? = null): PendingIntent {
         val intent = Intent(app, MainActivity::class.java)
             .setAction(ACTION_OPEN)
             .setData(Uri.Builder().scheme("dsh-notify").authority("open")
@@ -502,6 +504,7 @@ class ChatNotifier(private val app: Context) {
                 .appendQueryParameter("session", sessionId)
                 .appendQueryParameter("kind", kind)
                 .apply { if (eventId != null) appendQueryParameter("event", eventId) }
+                .apply { if (liveResultId != null) appendQueryParameter("result", liveResultId) }
                 .build())
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EXTRA_TOKEN, token())
@@ -509,6 +512,7 @@ class ChatNotifier(private val app: Context) {
             .putExtra(EXTRA_HOST, host)
             .putExtra(EXTRA_KIND, kind)
             .putExtra(EXTRA_EVENT, eventId)
+            .putExtra(LiveActivity.EXTRA_LIVE_RESULT, liveResultId)
         return PendingIntent.getActivity(app, requestCode, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
+import 'package:dsh_remote/dsh_remote.dart' show RemoteCacheOwner;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -191,7 +192,23 @@ class HostsController extends Notifier<HostsState> {
 
   Future<bool> _saveLoaded(SshHostConfig config, {SshSecrets? secrets}) async {
     ref.read(readListCredentialEpochProvider.notifier).advance();
-    if (secrets != null) await _writeSecrets(config, secrets);
+    final prior = state.sshById(config.id);
+    if (secrets != null) {
+      final generation = SshHostConfig.newId();
+      // Revoke the previous disk identity durably before writing replacement
+      // credentials; a process exit between the writes cannot reopen its cache.
+      if (prior != null &&
+          !await _persist([
+            for (final host in state.ssh)
+              host.id == prior.id ? prior.copyWith(cacheGeneration: 'pending:$generation') : host,
+          ])) {
+        return false;
+      }
+      config = config.copyWith(cacheGeneration: generation);
+      await _writeSecrets(config, secrets);
+    } else if (prior?.cacheGeneration case final generation?) {
+      config = config.copyWith(cacheGeneration: generation);
+    }
     final hosts = [...state.ssh];
     final index = hosts.indexWhere((h) => h.id == config.id);
     if (index >= 0) {
@@ -453,10 +470,13 @@ final activeHostProvider = NotifierProvider<ActiveHostController, HostRef>(Activ
 class RelayServerController extends Notifier<String?> {
   static const prefsKey = 'remote_relay_server';
   bool _touched = false;
+  Future<void> _loaded = Future<void>.value();
+
+  Future<void> get ready => _loaded;
 
   @override
   String? build() {
-    unawaited(_restore());
+    _loaded = _restore();
     return null;
   }
 
@@ -598,6 +618,7 @@ class RelayAccountState {
     this.hosts = const [],
     this.providers = const [],
     this.loggingIn = false,
+    this.loggingOut = false,
     this.loginUrl,
     this.refreshing = false,
     this.hostsFailed = false,
@@ -615,6 +636,7 @@ class RelayAccountState {
 
   /// A browser login is waiting for the account to authorize this device.
   final bool loggingIn;
+  final bool loggingOut;
   final Uri? loginUrl;
   final bool refreshing;
 
@@ -624,6 +646,20 @@ class RelayAccountState {
   final String? error;
 
   bool get signedIn => user != null;
+
+  /// An authenticated tunnel must agree with the current account and the
+  /// exact listed membership, not just the computer name or device id.
+  bool ownsSession(String server, String hostId, RemoteCacheOwner proof) {
+    final host = hostById(hostId);
+    return !loggingIn &&
+        !loggingOut &&
+        proof.origin == server &&
+        user?.id == proof.deviceId &&
+        user?.accountId == proof.account &&
+        user?.provider == proof.provider &&
+        host?.identityKey == proof.hostKey &&
+        host?.membershipId == proof.membershipId;
+  }
 
   RelayHost? hostById(String id) {
     for (final h in hosts) {
@@ -637,6 +673,7 @@ class RelayAccountState {
     List<RelayHost>? hosts,
     List<RelayAuthProvider>? providers,
     bool? loggingIn,
+    bool? loggingOut,
     Uri? Function()? loginUrl,
     bool? refreshing,
     bool? hostsFailed,
@@ -648,6 +685,7 @@ class RelayAccountState {
     hosts: hosts ?? this.hosts,
     providers: providers ?? this.providers,
     loggingIn: loggingIn ?? this.loggingIn,
+    loggingOut: loggingOut ?? this.loggingOut,
     loginUrl: loginUrl != null ? loginUrl() : this.loginUrl,
     refreshing: refreshing ?? this.refreshing,
     hostsFailed: hostsFailed ?? this.hostsFailed,
@@ -686,6 +724,20 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
 
   RelayAccountState get _now => state.value ?? const RelayAccountState();
 
+  /// The SDK has already verified and stored the pin before publishing a
+  /// ready client. Reflect that proof without a second directory request.
+  void confirmHostPin(String hostId, RemoteCacheOwner proof) {
+    final current = state.asData?.value;
+    if (current == null ||
+        current.hostById(hostId)?.trust != RelayTrust.unpinned ||
+        !current.ownsSession(ref.read(relayServerProvider) ?? defaultRelayServer, hostId, proof)) {
+      return;
+    }
+    state = AsyncData(
+      current.copyWith(hosts: [for (final host in current.hosts) host.id == hostId ? host.withConfirmedPin() : host]),
+    );
+  }
+
   bool _isCurrent(int epoch, RelayBackend backend) => ref.mounted && epoch == _epoch && identical(backend, _backend);
 
   void _cancelPendingLogin() {
@@ -697,7 +749,14 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
 
   Future<void> _signedOut(int epoch, RelayBackend backend) async {
     state = AsyncData(
-      _now.copyWith(user: () => null, hosts: const [], loggingIn: false, loginUrl: () => null, refreshing: false),
+      _now.copyWith(
+        user: () => null,
+        hosts: const [],
+        loggingIn: false,
+        loggingOut: false,
+        loginUrl: () => null,
+        refreshing: false,
+      ),
     );
     final providers = await _loginProviders(backend);
     if (_isCurrent(epoch, backend)) state = AsyncData(_now.copyWith(providers: providers));
@@ -720,7 +779,7 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
     final backend = _backend;
     final epoch = ++_epoch;
     ref.read(readListCredentialEpochProvider.notifier).advance();
-    state = AsyncData(_now.copyWith(loggingIn: true, error: () => null));
+    state = AsyncData(_now.copyWith(loggingIn: true, loggingOut: false, error: () => null));
     try {
       final session = await backend.login(providerId: providerId);
       // Cancellation may finish this future before the browser returns, or
@@ -772,7 +831,13 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
     _cancelPendingLogin();
     final epoch = _epoch;
     ref.read(readListCredentialEpochProvider.notifier).advance();
-    await backend.logout();
+    state = AsyncData(_now.copyWith(loggingOut: true));
+    try {
+      await backend.logout();
+    } catch (_) {
+      if (_isCurrent(epoch, backend)) state = AsyncData(_now.copyWith(loggingOut: false));
+      rethrow;
+    }
     if (!_isCurrent(epoch, backend)) return;
     unawaited(ref.read(activeHostProvider.notifier).forget((h) => h.kind == HostKind.relay));
     await _signedOut(epoch, backend);
@@ -820,7 +885,14 @@ class RelayAccountController extends AsyncNotifier<RelayAccountState> {
     await (backend as RelayHostRemovalBackend).removeHost(host);
     if (!_isCurrent(epoch, backend)) return;
     unawaited(ref.read(activeHostProvider.notifier).forget((h) => h == HostRef.relay(host.id)));
-    state = AsyncData(_now.copyWith(hosts: [for (final h in _now.hosts) if (h.id != host.id) h]));
+    state = AsyncData(
+      _now.copyWith(
+        hosts: [
+          for (final h in _now.hosts)
+            if (h.id != host.id) h,
+        ],
+      ),
+    );
     unawaited(refresh());
   }
 }

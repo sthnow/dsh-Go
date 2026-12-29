@@ -11,6 +11,8 @@ class NotifyActionReceiver : BroadcastReceiver() {
         when (intent.action) {
             LiveActivity.ACTION_LIVE_STOP -> LiveActivity.receiveStop(app, intent)
             LiveActivity.ACTION_LIVE_APPROVAL -> LiveActivity.receiveApproval(app, intent)
+            LiveActivity.ACTION_LIVE_RESULT_DISMISS -> intent.getStringExtra(LiveActivity.EXTRA_LIVE_RESULT)
+                ?.let { LiveActivity.dismissResult(app, it) }
             else -> ChatNotifier(app).receiveAction(intent)
         }
     }

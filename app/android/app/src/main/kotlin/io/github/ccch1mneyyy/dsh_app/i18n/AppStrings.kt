@@ -68,12 +68,14 @@ object AppStrings {
     fun get(ctx: Context, @StringRes id: Int, vararg args: Any): String = context(ctx).getString(id, *args)
 
     /** Resolves [id] using an explicit [localeOverride] when supported, else [get]. */
-    fun getForLocale(ctx: Context, localeOverride: String?, @StringRes id: Int): String {
-        val lang = supportedLanguage(localeOverride) ?: return get(ctx, id)
-        val app = ctx.applicationContext ?: ctx
-        val locale = LOCALES[lang] ?: return get(ctx, id)
-        val config = Configuration(app.resources.configuration).apply { setLocale(locale) }
-        return app.createConfigurationContext(config).getString(id)
+    fun getForLocale(ctx: Context, localeOverride: String?, @StringRes id: Int, vararg args: Any): String {
+        val locale = supportedLanguage(localeOverride)?.let(LOCALES::get)
+        val localized = if (locale == null) context(ctx) else {
+            val app = ctx.applicationContext ?: ctx
+            val config = Configuration(app.resources.configuration).apply { setLocale(locale) }
+            app.createConfigurationContext(config)
+        }
+        return if (args.isEmpty()) localized.getString(id) else localized.getString(id, *args)
     }
 
     fun plural(ctx: Context, @PluralsRes id: Int, count: Int, vararg args: Any): String =

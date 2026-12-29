@@ -13,12 +13,14 @@ import '../phone/phone_channel.dart';
 import '../phone/phone_approval.dart';
 import '../companion/companion_state.dart';
 import '../pets/pet_signals.dart' show petHearAlert, petOnScreenProvider, petEventBusProvider;
+import '../pets/pet_state.dart' show PetTarget;
 import 'app_info.dart';
 import 'android_features.dart';
 import 'bots_state.dart';
 import 'chat_state.dart';
 import 'connection_state.dart';
 import 'hosts_state.dart';
+import 'live_results.dart';
 import 'phone_turn_end.dart';
 import 'phone_state.dart' show phoneChannelProvider;
 import 'sessions_state.dart';
@@ -39,6 +41,7 @@ class NotifyPrefs {
     this.approval = true,
     this.question = true,
     this.live = true,
+    this.liveLockScreenTitle = false,
     this.loaded = false,
   });
 
@@ -58,6 +61,7 @@ class NotifyPrefs {
 
   /// 实时活动: the status bar chip / island while DSH works (lib/notify/live_activity.dart).
   final bool live;
+  final bool liveLockScreenTitle;
   final bool loaded;
 
   bool allows(AlertKind kind) =>
@@ -76,6 +80,7 @@ class NotifyPrefs {
     bool? approval,
     bool? question,
     bool? live,
+    bool? liveLockScreenTitle,
     bool? loaded,
   }) => NotifyPrefs(
     enabled: enabled ?? this.enabled,
@@ -84,6 +89,7 @@ class NotifyPrefs {
     approval: approval ?? this.approval,
     question: question ?? this.question,
     live: live ?? this.live,
+    liveLockScreenTitle: liveLockScreenTitle ?? this.liveLockScreenTitle,
     loaded: loaded ?? this.loaded,
   );
 }
@@ -96,6 +102,7 @@ class NotifyPrefsController extends Notifier<NotifyPrefs> {
     approval: 'notify_approval',
     question: 'notify_question',
     live: 'notify_live',
+    liveLockScreenTitle: 'notify_live_lock_screen_title',
   );
 
   late Future<void> _loaded;
@@ -116,6 +123,7 @@ class NotifyPrefsController extends Notifier<NotifyPrefs> {
         approval: prefs.getBool(_keys.approval) ?? true,
         question: prefs.getBool(_keys.question) ?? true,
         live: prefs.getBool(_keys.live) ?? true,
+        liveLockScreenTitle: prefs.getBool(_keys.liveLockScreenTitle) ?? false,
         loaded: true,
       );
     } catch (_) {
@@ -142,6 +150,8 @@ class NotifyPrefsController extends Notifier<NotifyPrefs> {
   Future<void> setApproval(bool v) => _save(_keys.approval, v, (s) => s.copyWith(approval: v));
   Future<void> setQuestion(bool v) => _save(_keys.question, v, (s) => s.copyWith(question: v));
   Future<void> setLive(bool v) => _save(_keys.live, v, (s) => s.copyWith(live: v));
+  Future<void> setLiveLockScreenTitle(bool v) =>
+      _save(_keys.liveLockScreenTitle, v, (s) => s.copyWith(liveLockScreenTitle: v));
 }
 
 final notifyPrefsProvider = NotifierProvider<NotifyPrefsController, NotifyPrefs>(NotifyPrefsController.new);
@@ -607,8 +617,10 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
       onCompanionSignal: (delivery) {
         if (attached()) scope.read(petEventBusProvider).companionSignal(delivery);
       },
-      onRunningEdge: (_) {
-        if (attached()) _maybePromptIosNotificationPermission();
+      onRunningEdge: (sessionId) {
+        if (!attached()) return;
+        _clearLiveResultFor(host, sessionId);
+        _maybePromptIosNotificationPermission();
       },
       skipApproval: (sessionId) =>
           attached() && scope.exists(chatProvider(sessionId)) && scope.read(chatProvider(sessionId)).autoApprove,
@@ -898,6 +910,9 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
     // The pet hears every alert (it moves for the one on screen too); it
     // speaks up for those that would have reached the person.
     petHearAlert(ref, alert, bubble: delivery == AlertDelivery.pet || delivery == AlertDelivery.system);
+    if (ref.read(operatingSystemProvider) == 'android' && (!foreground || ref.read(appInactiveProvider))) {
+      ref.read(androidLiveResultProvider.notifier).offer(alert);
+    }
     switch (delivery) {
       case AlertDelivery.none:
         if (foreground &&
@@ -977,7 +992,14 @@ class ChatAlertsController extends Notifier<ChatAlert?> {
 
   void _onSessionGone(HostRef host, String sessionId) {
     _cancelPhonePrompt(host: host, sessionId: sessionId);
+    _clearLiveResultFor(host, sessionId);
     _clearSessionNotifications(host, sessionId);
+  }
+
+  void _clearLiveResultFor(HostRef host, String sessionId) {
+    if (ref.exists(androidLiveResultProvider)) {
+      ref.read(androidLiveResultProvider.notifier).clear(PetTarget(host, sessionId));
+    }
   }
 
   void _clearSessionNotifications(HostRef host, String sessionId) {

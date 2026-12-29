@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
+import 'dart:math' show Random;
 
 import 'package:dsh_remote/dsh_remote.dart';
 import 'package:flutter/foundation.dart';
@@ -23,6 +24,7 @@ class PairedComputer {
     required this.key,
     this.addresses = const [],
     this.relay,
+    this.cacheGeneration,
   });
 
   static PairedComputer? fromJson(Object? json) {
@@ -44,6 +46,7 @@ class PairedComputer {
         key: key,
         addresses: [if (addresses is List) ...addresses.whereType<String>()],
         relay: relay,
+        cacheGeneration: json['cacheGeneration'] is String ? json['cacheGeneration'] as String : null,
       );
     } on FormatException {
       return null;
@@ -63,6 +66,9 @@ class PairedComputer {
   /// Optional canonical `http(s)://...` gateway relay URL for out-of-LAN fallback.
   final String? relay;
 
+  /// A fresh grant when the computer is paired again, even with the same key.
+  final String? cacheGeneration;
+
   PairedComputer copyWith({String? name, List<String>? addresses, String? relay, bool clearRelay = false}) =>
       PairedComputer(
         id: id,
@@ -70,6 +76,7 @@ class PairedComputer {
         key: key,
         addresses: addresses ?? this.addresses,
         relay: clearRelay ? null : relay ?? this.relay,
+        cacheGeneration: cacheGeneration,
       );
 
   GatewayTarget get target => GatewayTarget(key: key, addresses: addresses, relay: relay);
@@ -79,6 +86,7 @@ class PairedComputer {
     'key': key,
     'addresses': addresses,
     if (relay != null && relay!.isNotEmpty) 'relay': relay,
+    'cacheGeneration': ?cacheGeneration,
   };
 }
 
@@ -124,12 +132,8 @@ typedef GatewayDialerFactory = GatewayDialer Function(
 final gatewayDialerFactoryProvider = Provider<GatewayDialerFactory>((ref) {
   // flutter_webrtc has no HarmonyOS implementation: stay relay-only there.
   final peerConnector = ref.watch(webRtcAvailableProvider) ? flutterPeerConnector : null;
-  return (identity, device) => GatewayDialer(
-    identity: identity,
-    name: device.name,
-    platform: device.platform,
-    peerConnector: peerConnector,
-  );
+  return (identity, device) =>
+      GatewayDialer(identity: identity, name: device.name, platform: device.platform, peerConnector: peerConnector);
 });
 
 class ComputersController extends Notifier<ComputersState> {
@@ -251,8 +255,8 @@ class ComputersController extends Notifier<ComputersState> {
       await secrets.delete(relayTokenKey(id));
       nextToken = null;
     }
-    final relayOrTokenChanged =
-        previous != null && (previous.relay != link.relay || nextToken != prevToken);
+    final relayOrTokenChanged = previous != null && (previous.relay != link.relay || nextToken != prevToken);
+    final random = Random.secure();
     final computer = PairedComputer(
       id: id,
       name: name.isEmpty ? (used ?? link.relay ?? id) : name,
@@ -263,6 +267,7 @@ class ComputersController extends Notifier<ComputersState> {
           if (each != used) each,
       ],
       relay: link.relay,
+      cacheGeneration: List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join(),
     );
     await _mutate(
       (computers) => [
@@ -372,10 +377,7 @@ class ComputersController extends Notifier<ComputersState> {
   }
 
   Future<void> remove(String id) async {
-    await _mutate(
-      (computers) => [...computers.where((each) => each.id != id)],
-      removeRelayRevisionId: id,
-    );
+    await _mutate((computers) => [...computers.where((each) => each.id != id)], removeRelayRevisionId: id);
     await ref.read(secretStoreProvider).delete(relayTokenKey(id));
     unawaited(ref.read(activeHostProvider.notifier).forget((host) => host == HostRef.computer(id)));
   }

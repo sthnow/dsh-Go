@@ -28,6 +28,8 @@
   "livePublicFailed": "В DSH произошла ошибка",
   "liveSettingsTitle": "Живая активность",
   "liveSettingsSwitch": "Показывать живую активность",
+  "liveLockScreenTitle": "Показывать названия чатов на экране блокировки",
+  "liveLockScreenTitleHint": "Только для живой активности, с учётом настроек системы. Шаги, сообщения и кнопки на экране блокировки скрыты.",
   "liveSettingsSubtitle": "Отображает прогресс в строке состояния, на экране блокировки или острове во время работы DSH, ожидания подтверждения и управления телефоном",
   "liveSettingsFooter": "Использует Android 16 Live Updates и HyperOS Focus: поддерживаются Pixel, OPPO/OnePlus/realme ColorOS 16 (Fluid Cloud), Honor MagicOS 10 (Magic Capsule), Xiaomi/Redmi HyperOS 3.1+ (Super Island) и Focus, Samsung One UI 8+ (Now Bar) и глобальная vivo OriginOS 6.",
   "liveUnsupported": "Не поддерживается на этой системе",

@@ -65,6 +65,10 @@ class UnifiedComputerLink implements HostLink, NetworkInspectableHostLink {
   Future<DshClient>? _opening;
   bool _closed = false;
 
+  // Some failed fallback attempts are swallowed by the transport retry loop.
+  // The cache must still see a refusal until a new client is authorized.
+  bool cacheAccessRejected = false;
+
   /// Whether the currently connected transport is the DSH Remote fallback.
   bool get usingFallback => _usingFallback;
 
@@ -100,6 +104,7 @@ class UnifiedComputerLink implements HostLink, NetworkInspectableHostLink {
     final previous = _client;
     _client = client;
     _usingFallback = fallback;
+    cacheAccessRejected = false;
     if (_published && !identical(previous, client) && !_clients.isClosed) {
       _clients.add(client);
     }
@@ -108,6 +113,7 @@ class UnifiedComputerLink implements HostLink, NetworkInspectableHostLink {
 
   void _onPrimaryStatus(HostLinkStatus next) {
     if (_closed || _usingFallback) return;
+    if (isCacheAccessRejected(next.error)) cacheAccessRejected = true;
     // While our own open/recovery loop owns the attempt, suppress `failed` (so the
     // UI does not flash red before fallback/backoff) and `connected` (so `_publishClient`
     // and `_emit(connected)` stay atomic and never expose a null/stale `currentClient`).
@@ -152,8 +158,7 @@ class UnifiedComputerLink implements HostLink, NetworkInspectableHostLink {
   Future<DshClient> _runOpen({required bool skipFirstPrimary, HostLinkError? initialError}) async {
     _backoff.reset();
     _openingLoop = true;
-    var last =
-        initialError ?? HostLinkError(HostLinkErrorKind.other, appL10n.commonConnectionFailed, retryable: true);
+    var last = initialError ?? HostLinkError(HostLinkErrorKind.other, appL10n.commonConnectionFailed, retryable: true);
     var first = true;
     try {
       while (!_closed) {
@@ -167,7 +172,11 @@ class UnifiedComputerLink implements HostLink, NetworkInspectableHostLink {
             final client = await primary.open();
             if (_closed) throw StateError('link closed');
             _publishClient(client, fallback: false);
-            _emit(primary.status.isConnected ? primary.status : HostLinkStatus(HostLinkPhase.connected, completed: HostLinkStep.values.toSet()));
+            _emit(
+              primary.status.isConnected
+                  ? primary.status
+                  : HostLinkStatus(HostLinkPhase.connected, completed: HostLinkStep.values.toSet()),
+            );
             return client;
           } on HostLinkError catch (e) {
             last = e;
@@ -250,6 +259,7 @@ class UnifiedComputerLink implements HostLink, NetworkInspectableHostLink {
 
     _fallbackStatuses = relayLink.statuses.listen((s) {
       if (_closed || !identical(_fallback, relayLink)) return;
+      if (isCacheAccessRejected(s.error)) cacheAccessRejected = true;
       if (_openingLoop && (s.phase == HostLinkPhase.failed || s.phase == HostLinkPhase.connected)) return;
       if (s.phase == HostLinkPhase.connected) {
         final live = relayLink.currentClient;
@@ -269,9 +279,14 @@ class UnifiedComputerLink implements HostLink, NetworkInspectableHostLink {
         return null;
       }
       _publishClient(client, fallback: true);
-      _emit(relayLink.status.isConnected ? relayLink.status : HostLinkStatus(HostLinkPhase.connected, completed: HostLinkStep.values.toSet()));
+      _emit(
+        relayLink.status.isConnected
+            ? relayLink.status
+            : HostLinkStatus(HostLinkPhase.connected, completed: HostLinkStep.values.toSet()),
+      );
       return client;
     } on HostLinkError catch (e) {
+      if (isCacheAccessRejected(e)) cacheAccessRejected = true;
       // Non-retryable trust/key mismatch must fail closed rather than silently spinning.
       if (e.kind == HostLinkErrorKind.hostKeyMismatch) {
         await _disposeFallback();

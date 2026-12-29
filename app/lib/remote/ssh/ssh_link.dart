@@ -101,6 +101,7 @@ class SshHostLink implements HostLink {
   HostLinkStatus _status = HostLinkStatus.idle;
 
   SshTransport? _transport;
+  SshHostConfig? _verifiedCacheConfig;
   Completer<SshTransport> _ready = Completer<SshTransport>();
   LocalForwarder? _forwarder;
   RemoteDshEndpoint? _endpoint;
@@ -114,6 +115,7 @@ class SshHostLink implements HostLink {
   bool _forceRestart = false;
 
   SshHostConfig get config => _config;
+  SshHostConfig? get verifiedCacheConfig => _verifiedCacheConfig;
 
   /// Takes a rename, Hive toggle, a new working directory or a re-pinned key without
   /// touching the SSH session (a new address or login needs a new link).
@@ -124,6 +126,7 @@ class SshHostLink implements HostLink {
       workingDirectory: () => next.workingDirectory,
       hostKeyType: () => next.hostKeyType,
       hostKeyFingerprint: () => next.hostKeyFingerprint,
+      cacheGeneration: next.cacheGeneration,
     );
   }
 
@@ -240,13 +243,16 @@ class SshHostLink implements HostLink {
     } else {
       if (existing != null) _clearTransport(existing);
       at(HostLinkStep.connect, detail: _config.address);
+      final dialConfig = _config;
       secrets = await _loadSecrets();
       _checkOpen();
+      PresentedHostKey? verified;
       transport = await _transportFactory(SshConnectParams.of(_config, secrets), (key) async {
         if (_closed) return false;
         at(HostLinkStep.verifyHostKey, detail: '${key.shortType} ${key.fingerprint}');
         switch (checkHostKey(_config, key)) {
           case HostKeyVerdict.trusted:
+            verified = key;
             return true;
           case HostKeyVerdict.mismatch:
             throw hostKeyMismatchError(_config, key);
@@ -275,6 +281,12 @@ class SshHostLink implements HostLink {
         throw StateError('link closed');
       }
       // Publish the verified SSH connection immediately so AgentHostLink does not wait on DSH.
+      _verifiedCacheConfig =
+          verified?.fingerprint == dialConfig.hostKeyFingerprint &&
+              verified?.type == dialConfig.hostKeyType &&
+              _config.cacheGeneration == dialConfig.cacheGeneration
+          ? dialConfig
+          : null;
       _installTransport(transport);
     }
     if (_config.dshMode == SshDshMode.none) {
@@ -303,16 +315,17 @@ class SshHostLink implements HostLink {
         // Attach-only never runs DSH bootstrap commands or touches managed DSH state.
         endpoint = RemoteDshEndpoint(port: _config.remotePort, token: token, reused: true);
       } else {
-        endpoint = await RemoteDshBootstrap(
-          transport,
-          launchCommand: _config.launchCommand,
-          joinHive: _config.joinHive,
-          workingDirectory: _config.workingDirectory,
-          environment: remoteEnvironment,
-        ).ensureRunning(
-          forceRestart: restart,
-          onDetail: (d) => at(HostLinkStep.startDsh, detail: d),
-        );
+        endpoint =
+            await RemoteDshBootstrap(
+              transport,
+              launchCommand: _config.launchCommand,
+              joinHive: _config.joinHive,
+              workingDirectory: _config.workingDirectory,
+              environment: remoteEnvironment,
+            ).ensureRunning(
+              forceRestart: restart,
+              onDetail: (d) => at(HostLinkStep.startDsh, detail: d),
+            );
       }
       _checkOpen();
 
@@ -358,7 +371,9 @@ class SshHostLink implements HostLink {
           completed: HostLinkStep.values.toSet(),
           detail: _config.dshMode == SshDshMode.attachOnly
               ? appL10n.remoteDshAttached
-              : endpoint.reused ? appL10n.remoteDshReused : appL10n.remoteDshStarted,
+              : endpoint.reused
+              ? appL10n.remoteDshReused
+              : appL10n.remoteDshStarted,
         ),
       );
       _startKeepAlive();
@@ -409,7 +424,9 @@ class SshHostLink implements HostLink {
       );
     } on DshException catch (e) {
       throw HostLinkError(
-        HostLinkErrorKind.tunnelFailed, appL10n.remoteErrDshTunnel, detail: '$e',
+        HostLinkErrorKind.tunnelFailed,
+        appL10n.remoteErrDshTunnel,
+        detail: '$e',
         retryable: _config.dshMode == SshDshMode.managed,
       );
     }
@@ -486,6 +503,7 @@ class SshHostLink implements HostLink {
   void _clearTransport(SshTransport transport) {
     if (!identical(_transport, transport)) return;
     _transport = null;
+    _verifiedCacheConfig = null;
     if (_ready.isCompleted) _ready = Completer<SshTransport>();
     transport.close();
   }

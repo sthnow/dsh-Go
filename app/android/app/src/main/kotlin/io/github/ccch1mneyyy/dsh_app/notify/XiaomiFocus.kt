@@ -83,6 +83,7 @@ object XiaomiFocus {
         LiveContent.Kind.RUNNING -> "Run"
         LiveContent.Kind.DONE -> "Done"
         LiveContent.Kind.FAILED -> "Fail"
+        LiveContent.Kind.STOPPED -> "Stop"
     }
 
     /**

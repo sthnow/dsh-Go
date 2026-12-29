@@ -18848,8 +18848,14 @@ class L10nRu extends L10n {
   String get launchPreview => 'Предпросмотр';
 
   @override
+  String get launchAnimationEnabled => 'Проигрывать анимацию запуска';
+
+  @override
+  String get launchAnimationHint => 'Выключите, чтобы при следующем запуске пропустить заставку приложения.';
+
+  @override
   String get launchFooter =>
-      'Изображения и GIF до 8 МБ, видео до 30 МБ. Проигрывается один раз при холодном запуске; нажмите, чтобы пропустить.';
+      'Изображения и GIF до 8 МБ, видео до 30 МБ. Нажмите во время воспроизведения, чтобы пропустить.';
 
   @override
   String get launchChanged => 'Экран запуска обновлён';
@@ -19169,6 +19175,13 @@ class L10nRu extends L10n {
 
   @override
   String get liveSettingsSwitch => 'Показывать живую активность';
+
+  @override
+  String get liveLockScreenTitle => 'Показывать названия чатов на экране блокировки';
+
+  @override
+  String get liveLockScreenTitleHint =>
+      'Только для живой активности, с учётом настроек системы. Шаги, сообщения и кнопки на экране блокировки скрыты.';
 
   @override
   String get liveSettingsSubtitle =>
@@ -26657,6 +26670,16 @@ class L10nRu extends L10n {
 
   @override
   String get readListFailed => 'Не обновлено · прошлые данные';
+
+  @override
+  String get remoteCacheData => 'Хранить данные на телефоне';
+
+  @override
+  String get remoteCacheDataHint =>
+      'Сохраняет список чатов, последние сообщения и изображения. Совместимый плагин передаёт изменения. При отключении локальные копии удаляются.';
+
+  @override
+  String get searchKwRemoteCacheData => 'кэш офлайн синхронизация изображения';
 
   @override
   String get remoteDshMode => 'Управление экземпляром';

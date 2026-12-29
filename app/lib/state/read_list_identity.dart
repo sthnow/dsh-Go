@@ -4,17 +4,26 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dsh_client/dsh_client.dart';
+import 'package:dsh_remote/dsh_remote.dart' show RemoteCacheOwner, RemoteDshClient;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../remote/computer/unified_computer_link.dart';
+import '../remote/link_status.dart';
+import '../remote/relay/relay_backend.dart' show RelayBackend, RelayCachePinBackend;
 import '../runtime/local_paths.dart';
 import '../runtime/runtime_bridge.dart';
 import '../runtime/runtime_state.dart';
 import 'account_state.dart';
+import 'computers_state.dart';
 import 'connection_state.dart';
 import 'hosts_state.dart';
 import 'read_list_epoch.dart';
 import 'settings_state.dart';
+
+part 'remote_disk_identity.dart';
+part 'paired_cache_identity.dart';
 
 /// The source of a *display* snapshot. No endpoint token, password, header or
 /// credential value is retained. The format version separates future DTOs.
@@ -107,12 +116,28 @@ HostConnection? readListConnection(AsyncValue<HostConnection?> value, HostRef se
   return connection;
 }
 
+// An in-flight client can outlive a server/account change. A new directory
+// entry by itself must not authorize that client's reads under the new key.
+bool _relayMatchesLiveSession(Ref ref, HostRef host, RelayAccountState state, String server) {
+  final connection = readListConnection(ref.watch(activeConnectionProvider), host);
+  final carrier = connection?.client.remoteCarrier;
+  if (carrier == null || connection!.client.mux.generation == null) return true;
+  final proof = carrier.session?.cacheOwner;
+  return proof != null && carrier.hostId == host.id && state.ownsSession(server, host.id, proof);
+}
+
 /// RemoteConnectionController can retain its last client during reconnect.
 /// Observed mux loss therefore revokes the *live display authority* too.
 /// Listening to states does not open/start a client or the local engine.
 final readListLiveConnectionProvider = Provider<HostConnection?>((ref) {
-  final connection = readListConnection(ref.watch(activeConnectionProvider), ref.watch(activeHostProvider));
+  final host = ref.watch(activeHostProvider);
+  final connection = readListConnection(ref.watch(activeConnectionProvider), host);
   if (connection == null) return null;
+  if (host.kind == HostKind.computer && !host.isThisComputer && ref.exists(hostLinkProvider(host))) {
+    final link = ref.watch(hostLinkProvider(host));
+    ref.watch(hostLinkStatusProvider(host));
+    if (!identical(link?.currentClient, connection.client)) return null;
+  }
   final status = ref.watch(_readListMuxProvider(connection.client)).value?.state ?? connection.client.mux.state;
   if (status == DshConnectionState.reconnecting ||
       status == DshConnectionState.unauthorized ||
@@ -125,7 +150,9 @@ final readListLiveConnectionProvider = Provider<HostConnection?>((ref) {
 final readListIdentityProvider = Provider<ReadListIdentity?>((ref) {
   final selected = ref.watch(activeHostProvider);
   final epoch = ref.watch(readListCredentialEpochProvider);
-  final connection = readListConnection(ref.watch(activeConnectionProvider), selected);
+  final active = ref.watch(activeConnectionProvider);
+  if (!selected.isLocal && isCacheAccessRejected(active.error)) return null;
+  final connection = readListConnection(active, selected);
   // Host credential events cover writes from other clients while connected.
   // Offline external changes are unknowable: cached rows remain explicitly
   // stale/read-only and expire, rather than claiming current authorization.
@@ -186,8 +213,8 @@ final readListIdentityProvider = Provider<ReadListIdentity?>((ref) {
         epoch,
       ]);
     case HostKind.computer:
-      // Nothing here vouches for who the lists belong to; they are read afresh.
-      return null;
+      final paired = ref.watch(_pairedCacheIdentityProvider);
+      return paired == null ? null : ReadListIdentity.of([paired.digest, epoch]);
     case HostKind.ssh:
       final hosts = ref.watch(hostsProvider);
       final host = hosts.sshById(selected.id);
@@ -228,6 +255,7 @@ final readListIdentityProvider = Provider<ReadListIdentity?>((ref) {
       final host = state?.hostById(selected.id);
       if (state == null ||
           state.loggingIn ||
+          state.loggingOut ||
           state.user == null ||
           host == null ||
           host.trust != RelayTrust.pinned ||
@@ -236,6 +264,7 @@ final readListIdentityProvider = Provider<ReadListIdentity?>((ref) {
         return null;
       }
       final server = ref.watch(relayServerProvider) ?? defaultRelayServer;
+      if (!_relayMatchesLiveSession(ref, selected, state, server)) return null;
       if (server.length > 4096 ||
           state.user!.id.length > 256 ||
           host.id.length > 256 ||
@@ -247,10 +276,12 @@ final readListIdentityProvider = Provider<ReadListIdentity?>((ref) {
         'relay',
         server,
         state.user!.id,
+        state.user!.accountId,
         state.user!.provider,
         host.id,
         host.fingerprint,
         host.harnessVersion,
+        host.membershipId,
         epoch,
       ]);
   }

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../desktop/dsh_presence.dart' show dshPresenceProvider;
 import '../l10n/l10n.dart';
+import '../remote/computer/cache_authority.dart';
 import '../remote/computer/computer_link.dart';
 import '../remote/computer/computer_road.dart';
 import '../remote/computer/unified_computer_link.dart';
@@ -40,6 +41,9 @@ class HostConnection {
     this.hostId,
     this.name,
     this.workingDirectory,
+    this.verifiedSshConfig,
+    this.verifiedPairing,
+    this.gatewayCacheAuthority,
     this.hasDsh = true,
   });
 
@@ -71,6 +75,11 @@ class HostConnection {
   /// Default cwd for new sessions on a remote host (absolute, `~` resolved);
   /// null lets the remote DSH pick.
   final String? workingDirectory;
+
+  /// Configuration actually used to establish the SSH transport, not an edited form.
+  final SshHostConfig? verifiedSshConfig;
+  final ({String key, String? generation})? verifiedPairing;
+  final String? gatewayCacheAuthority;
 }
 
 typedef LocalClientConnector = Future<DshClient> Function({required Uri baseUri, required String token});
@@ -226,6 +235,8 @@ final thisHostPlaceProvider = Provider<Future<AgentHostPlace> Function()?>((ref)
 /// scanning and installs do not wait for `dsh web` to boot.
 final thisHostAgentsConnectionProvider = Provider<HostConnection?>((ref) => null);
 
+final _gatewayCacheAuthorityProvider = Provider((ref) => GatewayCacheAuthority(ref.watch(secretStoreProvider)));
+
 /// The way to a computer: its loopback for this one, its gateway for a paired one; null for one
 /// that is not known.
 final computerRoadProvider = Provider.autoDispose.family<ComputerRoad?, HostRef>((ref, host) {
@@ -234,7 +245,12 @@ final computerRoadProvider = Provider.autoDispose.family<ComputerRoad?, HostRef>
     final place = ref.watch(thisHostPlaceProvider);
     if (place != null) road = LoopbackRoad(place);
   } else {
-    final (key, _) = ref.watch(computersProvider.select((s) => (s.byId(host.id)?.key, s.relayRevision(host.id))));
+    final (key, _, _) = ref.watch(
+      computersProvider.select((s) {
+        final pair = s.byId(host.id);
+        return (pair?.key, pair?.cacheGeneration, s.relayRevision(host.id));
+      }),
+    );
     if (key != null) {
       final computers = ref.read(computersProvider.notifier);
       road = GatewayRoad(
@@ -314,6 +330,7 @@ final hostLinkProvider = Provider.autoDispose.family<HostLink?, HostRef>((ref, h
         name: ref.read(hostNameProvider(host)) ?? '',
         retryFirstOpen: false,
         backoff: Backoff(maxAttempts: 1),
+        bindCacheAuthority: ref.read(_gatewayCacheAuthorityProvider).bind,
       );
       final link = UnifiedComputerLink(
         primary: primary,
@@ -452,7 +469,15 @@ class RemoteConnectionController extends AsyncNotifier<HostConnection?> {
     final r = ref;
     final link = r.watch(hostLinkProvider(host));
     if (link == null) return null;
+    final paired = link is UnifiedComputerLink ? r.read(computersProvider).byId(host.id) : null;
     var name = r.read(hostNameProvider(host));
+
+    void confirmRelayPin(DshClient client) {
+      final carrier = client.remoteCarrier;
+      final proof = carrier?.session?.cacheOwner;
+      if (proof == null || !identical(link.currentClient, client) || !r.exists(relayAccountProvider)) return;
+      r.read(relayAccountProvider.notifier).confirmHostPin(carrier!.hostId, proof);
+    }
 
     HostConnection wrap(DshClient client) => HostConnection(
       client: link is SshHostLink ? (client..agentHost = r.read(agentHostProvider(host).notifier).connect) : client,
@@ -461,6 +486,9 @@ class RemoteConnectionController extends AsyncNotifier<HostConnection?> {
       kind: host.kind,
       hostId: host.id,
       workingDirectory: link is SshHostLink ? link.resolvedWorkingDirectory : null,
+      verifiedSshConfig: link is SshHostLink ? link.verifiedCacheConfig : null,
+      verifiedPairing: paired == null ? null : (key: paired.key, generation: paired.cacheGeneration),
+      gatewayCacheAuthority: link is UnifiedComputerLink ? link.primary.cacheAuthorityFor(client) : null,
       hasDsh: switch (link) {
         UnifiedComputerLink() => link.hasDsh,
         ComputerLink() => link.hasDsh,
@@ -517,6 +545,8 @@ class RemoteConnectionController extends AsyncNotifier<HostConnection?> {
       });
     }
     final clients = link.clients.listen((client) {
+      if (!r.mounted) return;
+      confirmRelayPin(client);
       final connection = wrap(client);
       state = AsyncData(connection);
       if (host.isThisComputer && connection.hasDsh) {
@@ -529,7 +559,20 @@ class RemoteConnectionController extends AsyncNotifier<HostConnection?> {
     // After a failed first open, the link may still come back on its own
     // (network kick, "重试"): pick the client up then.
     final statuses = link.statuses.listen((s) {
-      if (s.isConnected && state.hasError && !state.isLoading) r.invalidateSelf();
+      if (!s.isConnected || state.isLoading) return;
+      if (state.hasError) {
+        r.invalidateSelf();
+      } else if (link is SshHostLink) {
+        // Reusing the DshClient does not mean the resolved directory or the
+        // SSH transport's verification proof stayed the same.
+        final current = state.value;
+        if (current != null &&
+            identical(link.currentClient, current.client) &&
+            (current.workingDirectory != link.resolvedWorkingDirectory ||
+                current.verifiedSshConfig != link.verifiedCacheConfig)) {
+          state = AsyncData(wrap(current.client));
+        }
+      }
     });
     r.onDispose(() {
       unawaited(clients.cancel());
@@ -537,6 +580,7 @@ class RemoteConnectionController extends AsyncNotifier<HostConnection?> {
     });
     final connection = wrap(await link.open());
     if (!r.mounted) return null;
+    confirmRelayPin(connection.client);
     if (host.isThisComputer && connection.hasDsh) {
       final apiKey = r.read(settingsProvider).apiKey;
       if (apiKey.isNotEmpty) {

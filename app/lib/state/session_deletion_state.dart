@@ -4,6 +4,7 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../remote/cache/remote_data_cache.dart';
 import 'artifact_files.dart' show imageSnapshotHost;
 import 'chat_state.dart' show chatProvider;
 import 'composer_quote.dart';
@@ -140,8 +141,10 @@ class SessionDeletionController extends Notifier<bool> {
     final backend = ref.read(sessionDeletionBackendProvider);
     final client = owner.connection.client;
     final identity = ref.read(readListIdentityProvider);
+    final readCache = ref.read(readListCacheProvider);
     final snapshots = ref.read(imageSnapshotsProvider);
     final snapshotHost = imageSnapshotHost(owner.connection);
+    final removeCached = ref.read(remoteDataCacheProvider).captureSessionRemoval(ref.read(remoteCacheScopeProvider));
     state = true;
     try {
       if (!owned()) return const SessionDeletionResult(retired: true);
@@ -159,27 +162,36 @@ class SessionDeletionController extends Notifier<bool> {
         try {
           if (!owned()) break;
           await backend.delete(client, id);
-          // Disk cleanup must not delay an acknowledged deletion or the next
-          // item in the batch. It belongs to the captured Host, even if retired.
+          // Only an acknowledged deletion invalidates the captured disk owner.
+          final cleanup = removeCached(id).catchError((Object error) {
+            debugPrint('Remote session cache cleanup failed: ${error.runtimeType}');
+          });
+          // Invalidate A's saved display even if the ACK arrived while viewing B.
+          if (identity != null) readCache.invalidateKind(ReadListKind.sessions, identity);
+          // Output snapshots belong to the captured Host even if the screen changed.
           unawaited(
             snapshots.removeSession(snapshotHost, id).catchError((Object error) {
               debugPrint('Image snapshot cleanup failed: ${error.runtimeType}');
             }),
           );
           // A late response belongs to its old Host, never to a new screen.
-          if (!owned()) break;
+          if (!owned()) {
+            await cleanup;
+            break;
+          }
           deleted.add(id);
-          ref.read(readListCacheProvider).invalidateKind(ReadListKind.sessions, identity);
+          sessions.confirmDeleted(id);
+          if (!owned()) break;
           ref.read(draftStoreProvider.notifier).forget(id);
           if (!owned()) break;
           ref.read(composerQuoteProvider.notifier).clear(id);
           if (!owned()) break;
-          sessions.confirmDeleted(id);
           // "本对话都允许" keeps its controller (and the whole transcript)
           // alive for good; a deleted session has nothing left to approve.
           if (ref.exists(chatProvider(id))) ref.read(chatProvider(id).notifier).setAutoApprove(false);
           if (!owned()) break;
           if (ref.read(currentSessionProvider) == id) ref.read(currentSessionProvider.notifier).select(null);
+          await cleanup;
           if (!owned()) break;
           await ref.read(drawerViewProvider.notifier).forgetSessions({id}, isCurrent: owned);
         } catch (error) {

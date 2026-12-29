@@ -27,7 +27,8 @@ class DshRemoteRelayBackend
         RelayNetworkBackend,
         RelayPairingBackend,
         RelayMultiHostBackend,
-        RelayHostRemovalBackend {
+        RelayHostRemovalBackend,
+        RelayCachePinBackend {
   DshRemoteRelayBackend({
     required SecretStore secrets,
     Object? serverUrl,
@@ -423,7 +424,10 @@ class DshRemoteRelayBackend
   // ---------------------------------------------------------------------------
 
   static RelayUser _user(remote.RemoteUser user) =>
-      RelayUser(id: user.deviceId, displayName: user.account, provider: user.provider);
+      RelayUser(id: user.deviceId, displayName: user.account, provider: user.provider, accountId: user.account);
+
+  @override
+  Future<String?> pinnedHostIdentityForCache(String hostId) => account.pinnedHostIdentityForCache(hostId);
 
   static RelayHost _host(remote.RemoteHost h) => RelayHost(
     id: h.id,
@@ -433,6 +437,7 @@ class DshRemoteRelayBackend
     harnessVersion: h.harnessVersion,
     identityKey: h.identityKey,
     fingerprint: h.fingerprint,
+    membershipId: h.membershipId,
     trust: switch (h.trust) {
       remote.RemoteHostTrust.pinned => RelayTrust.pinned,
       remote.RemoteHostTrust.unpinned => RelayTrust.unpinned,

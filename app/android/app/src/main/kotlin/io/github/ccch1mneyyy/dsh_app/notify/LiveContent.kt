@@ -16,7 +16,7 @@ data class LiveContent(
     val kind: Kind,
     val title: String,
     val text: String,
-    /** The chip's words (`shortCriticalText`); null: the chip shows the run's clock. */
+    /** A localized state label; the expanded card can show a clock independently. */
     val chip: String?,
     /** What the lock screen shows when it hides sensitive content. */
     val publicText: String,
@@ -53,27 +53,31 @@ data class LiveContent(
     val locale: String? = null,
     /** Whether Dart permits stopping this running session inline (defaults true for legacy callers). */
     val stopAllowed: Boolean = true,
+    val taskProgress: LiveTaskProgress? = null,
+    val showLockedTitle: Boolean = false,
+    val question: Boolean = false,
+    val resultId: String? = null,
 ) {
     enum class Kind(val wire: String) {
         PHONE("phone"),
         WAITING("waiting"),
         RUNNING("running"),
         DONE("done"),
-        FAILED("failed");
+        FAILED("failed"),
+        STOPPED("stopped");
 
         companion object {
             fun parse(wire: Any?): Kind? = values().firstOrNull { it.wire == wire }
         }
     }
 
-    /** Still going: an indeterminate bar, refreshed while it lasts. */
+    /** A running conversation or phone task. */
     val busy: Boolean get() = kind == Kind.PHONE || kind == Kind.RUNNING
 
-    /** A finish, shown for a moment: posted with a short timeout in case no update follows. */
-    val ending: Boolean get() = kind == Kind.DONE || kind == Kind.FAILED
+    val ending: Boolean get() = kind == Kind.DONE || kind == Kind.FAILED || kind == Kind.STOPPED
 
-    /** The status bar chip's words; null while a run counts up, so the chip shows its clock. */
-    val chipWords: String? get() = if (kind == Kind.RUNNING && sinceMs != null) null else chip
+    /** A short status makes the capsule useful even when the ROM shows no timer there. */
+    val chipWords: String? get() = focusChip ?: chip
 
     /** Whether an inline Stop action can be shown on this agent run. */
     val canStop: Boolean
@@ -110,7 +114,7 @@ data class LiveContent(
                 title = title.take(TITLE_MAX),
                 text = str("text", TEXT_MAX).orEmpty(),
                 chip = str("chip", CHIP_MAX),
-                publicText = str("publicText", TEXT_MAX) ?: title.take(TITLE_MAX),
+                publicText = str("publicText", TEXT_MAX).orEmpty(),
                 sinceMs = (raw("sinceMs") as? Number)?.toLong()?.takeIf { it > 0 },
                 packId = str("packId", 64)?.takeIf { it != "none" },
                 mood = str("mood", 32) ?: "idle",
@@ -126,6 +130,12 @@ data class LiveContent(
                 badgeCount = (raw("badgeCount") as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
                 locale = AppStrings.supportedLanguage(trimmed("locale", 16)),
                 stopAllowed = (raw("canStop") as? Boolean) ?: true,
+                taskProgress = if (kind == Kind.RUNNING || kind == Kind.WAITING) {
+                    LiveTaskProgress.fromMap(raw("taskProgress"))
+                } else null,
+                showLockedTitle = raw("showLockedTitle") == true,
+                question = kind == Kind.WAITING && raw("question") == true,
+                resultId = if (kind == Kind.DONE || kind == Kind.FAILED || kind == Kind.STOPPED) str("resultId", 160) else null,
             )
         }
 

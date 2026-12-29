@@ -50,6 +50,11 @@
     <string name="notify_new_reminder">Новое напоминание</string>
     <string name="live_channel">Живая активность</string>
     <string name="live_channel_description">Показывает в строке состояния и на экране блокировки, что делает DSH</string>
+    <string name="live_chip_working">Работа</string>
+    <string name="live_progress_steps">Готово %1$d/%2$d</string>
+    <string name="live_progress_plan">План · %1$d%%</string>
+    <string name="live_unlock_approve">Ждёт подтверждения · Разблокируйте для проверки</string>
+    <string name="live_unlock_reply">Ждёт ответа · Разблокируйте для ответа</string>
     <string name="live_chip_phone">Работа</string>
     <string name="live_chip_paused">Пауза</string>
     <string name="live_phone_pause">Пауза</string>

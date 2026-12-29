@@ -24,7 +24,7 @@ import '../pets/pet_mood.dart';
 import '../pets/pet_state.dart';
 import 'chat_alerts.dart' show alertTitle;
 
-enum LiveKind { running, waiting, done, failed }
+enum LiveKind { running, waiting, done, failed, stopped }
 
 /// What the live activity says. Equal values are not pushed again.
 @immutable
@@ -45,6 +45,8 @@ class LiveActivity {
     this.declineLabel,
     this.hasActiveRuns,
     this.badgeCount,
+    this.question,
+    this.resultId,
   });
 
   final LiveKind kind;
@@ -84,6 +86,10 @@ class LiveActivity {
 
   /// Extra concurrent active runs or pending items beyond the primary one (0 when single).
   final int? badgeCount;
+  final bool? question;
+
+  /// A tap or swipe can clear only the exact Android result that was shown.
+  final String? resultId;
 
   Map<String, Object?> toMap() => {
     'kind': kind.name,
@@ -101,6 +107,8 @@ class LiveActivity {
     'declineLabel': ?declineLabel,
     'hasActiveRuns': ?hasActiveRuns,
     'badgeCount': ?badgeCount,
+    'question': ?question,
+    'resultId': ?resultId,
   };
 
   @override
@@ -120,7 +128,9 @@ class LiveActivity {
       other.approveLabel == approveLabel &&
       other.declineLabel == declineLabel &&
       other.hasActiveRuns == hasActiveRuns &&
-      other.badgeCount == badgeCount;
+      other.badgeCount == badgeCount &&
+      other.question == question &&
+      other.resultId == resultId;
 
   @override
   int get hashCode => Object.hash(
@@ -139,6 +149,8 @@ class LiveActivity {
     declineLabel,
     hasActiveRuns,
     badgeCount,
+    question,
+    resultId,
   );
 
   @override
@@ -158,11 +170,12 @@ LiveActivity? liveActivityOf({
   Map<PetTarget, String> titles = const {},
   bool showDone = true,
   bool showFailed = true,
+  bool android = false,
 }) {
   final l10n = appL10n;
   final roots = {for (final r in runs) PetTarget(r.host, r.root)};
   final running = roots.isNotEmpty;
-  final fallbackTarget = pet.target ?? (running ? roots.first : null);
+  final fallbackTarget = pet.target ?? (running ? roots.first : (android ? pending.firstOrNull?.target : null));
   if (fallbackTarget == null) return null;
 
   DateTime? started(PetTarget t) {
@@ -209,10 +222,9 @@ LiveActivity? liveActivityOf({
   }
 
   int badgeCountFor(LiveKind kind) => switch (kind) {
-    LiveKind.done || LiveKind.failed => roots.length.clamp(0, 99),
-    LiveKind.waiting => math
-        .max(pending.length - 1, {...roots, for (final p in pending) p.target}.length - 1)
-        .clamp(0, 99),
+    LiveKind.done || LiveKind.failed || LiveKind.stopped => roots.length.clamp(0, 99),
+    LiveKind.waiting =>
+      math.max(pending.length - 1, {...roots, for (final p in pending) p.target}.length - 1).clamp(0, 99),
     LiveKind.running => (roots.length - 1).clamp(0, 99),
   };
 
@@ -228,6 +240,7 @@ LiveActivity? liveActivityOf({
     String publicText, {
     String? eventId,
     String? requestId,
+    bool? question,
   }) => LiveActivity(
     kind: kind,
     title: titleFor(target),
@@ -244,6 +257,7 @@ LiveActivity? liveActivityOf({
     declineLabel: requestId != null ? l10n.liveDecline : null,
     hasActiveRuns: running,
     badgeCount: badgeCountFor(kind),
+    question: question,
   );
 
   LiveActivity? runningAs(PetStateName state) {
@@ -258,28 +272,30 @@ LiveActivity? liveActivityOf({
     return make(LiveKind.running, target, counted(text), chip, focusChip, l10n.livePublicRunning);
   }
 
+  if (android ? pending.isNotEmpty : pet.state == PetStateName.notification) {
+    final request = pending.where((p) => p.target == fallbackTarget).firstOrNull ?? pending.firstOrNull;
+    final target = request?.target ?? fallbackTarget;
+    final question = request?.question ?? false;
+    final realEventId = request?.realEventId;
+    final requestId = !question && (request?.approvable ?? false) ? realEventId : null;
+    final detail = request?.detail;
+    final line = detail != null && detail.isNotEmpty
+        ? detail
+        : (question ? l10n.commonWaitingAnswer : l10n.commonWaitingApproval);
+    return make(
+      LiveKind.waiting,
+      target,
+      counted(line),
+      question ? l10n.liveChipQuestion : l10n.liveChipApproval,
+      question ? l10n.liveFocusChipQuestion : l10n.liveFocusChipApproval,
+      l10n.livePublicWaiting,
+      eventId: realEventId,
+      requestId: requestId,
+      question: android ? question : null,
+    );
+  }
   switch (pet.state) {
-    case PetStateName.notification:
-      final request = pending.where((p) => p.target == fallbackTarget).firstOrNull ?? pending.firstOrNull;
-      final target = request?.target ?? fallbackTarget;
-      final question = request?.question ?? false;
-      final realEventId = request?.realEventId;
-      final requestId = !question && (request?.approvable ?? false) ? realEventId : null;
-      final detail = request?.detail;
-      final line = detail != null && detail.isNotEmpty
-          ? detail
-          : (question ? l10n.commonWaitingAnswer : l10n.commonWaitingApproval);
-      return make(
-        LiveKind.waiting,
-        target,
-        counted(line),
-        question ? l10n.liveChipQuestion : l10n.liveChipApproval,
-        question ? l10n.liveFocusChipQuestion : l10n.liveFocusChipApproval,
-        l10n.livePublicWaiting,
-        eventId: realEventId,
-        requestId: requestId,
-      );
-    case PetStateName.attention when !pet.foreground && showDone:
+    case PetStateName.attention when !android && !pet.foreground && showDone:
       return make(
         LiveKind.done,
         fallbackTarget,
@@ -288,7 +304,7 @@ LiveActivity? liveActivityOf({
         l10n.liveFocusChipDone,
         l10n.livePublicDone,
       );
-    case PetStateName.error when !pet.foreground && showFailed:
+    case PetStateName.error when !android && !pet.foreground && showFailed:
       return make(
         LiveKind.failed,
         fallbackTarget,

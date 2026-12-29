@@ -17272,7 +17272,13 @@ class L10nZh extends L10n {
   String get launchPreview => '预览';
 
   @override
-  String get launchFooter => '图片、动图 8 MB 以内，视频 30 MB 以内。冷启动时完整播放一遍，轻点可跳过';
+  String get launchAnimationEnabled => '播放启动动画';
+
+  @override
+  String get launchAnimationHint => '关闭后，下次启动时跳过应用内启动画面';
+
+  @override
+  String get launchFooter => '图片、动图 8 MB 以内，视频 30 MB 以内。播放时轻点可跳过';
 
   @override
   String get launchChanged => '启动画面已更换';
@@ -17575,6 +17581,12 @@ class L10nZh extends L10n {
 
   @override
   String get liveSettingsSwitch => '显示实时活动';
+
+  @override
+  String get liveLockScreenTitle => '锁屏显示会话名';
+
+  @override
+  String get liveLockScreenTitleHint => '仅实时活动有效，仍受系统锁屏隐私设置限制。锁屏不显示步骤、正文或操作按钮。';
 
   @override
   String get liveSettingsSubtitle => '干活、等你确认或操控手机时，把进度挂在状态栏、锁屏或灵动岛上';
@@ -24489,6 +24501,15 @@ class L10nZh extends L10n {
 
   @override
   String get readListFailed => '未更新 · 上次结果';
+
+  @override
+  String get remoteCacheData => '本地保存远程数据';
+
+  @override
+  String get remoteCacheDataHint => '在手机上保存会话列表、近期消息和图片。配合支持的插件可增量同步。关闭会删除本地副本。';
+
+  @override
+  String get searchKwRemoteCacheData => '缓存 本地 离线 增量 同步 图片 流量 cache';
 
   @override
   String get remoteDshMode => '实例管理';

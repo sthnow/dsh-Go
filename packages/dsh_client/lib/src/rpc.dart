@@ -21,10 +21,12 @@ sealed class RpcResult {
 }
 
 final class RpcOk extends RpcResult {
-  const RpcOk(this.value);
+  const RpcOk(this.value, {this.attachments = const []});
 
   /// Decoded JSON value; `null` for void results (`{"ok":true}`).
   final Object? value;
+
+  final List<Object?> attachments;
 }
 
 final class RpcError extends RpcResult {

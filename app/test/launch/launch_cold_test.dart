@@ -308,6 +308,22 @@ void main() {
   });
 
   group('no waiting', () {
+    test('disabling launch animation skips the native handover and Flutter overlay', () async {
+      SharedPreferences.setMockInitialValues({'launch_animation_enabled': false});
+      final cold = FakeLaunchChannel(answer: {
+        'active': true,
+        'sdk': 35,
+        'iconPx': 320,
+        'background': 0xFFEBF1FE,
+        'systemSplash': true,
+      });
+      final begun = await LaunchController.begin(channel: cold);
+      addTearDown(() => begun?.gone());
+      expect(begun, isNull);
+      expect(LaunchController.active.value, isNull);
+      expect(cold.calls, ['done']);
+    });
+
     test('a warm start of the app (its process still there): no launch screen, a custom one set or not', () async {
       final dir = Directory.systemTemp.createTempSync('launch_warm');
       addTearDown(() => dir.deleteSync(recursive: true));

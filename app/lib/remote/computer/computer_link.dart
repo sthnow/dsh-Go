@@ -33,6 +33,7 @@ class ComputerLink implements HostLink {
     this.retryFirstOpen = true,
     this.autoStartDsh = true,
     this.shouldStartDsh,
+    this.bindCacheAuthority,
   }) : _road = road,
        _connectClient = connectClient ?? _defaultConnector,
        _backoff = backoff ?? Backoff() {
@@ -55,6 +56,7 @@ class ComputerLink implements HostLink {
   /// Optional live predicate overriding [autoStartDsh] on each connect/reconnect
   /// so switching to DSH mid-connect starts `dsh web` without waiting for a second toggle.
   final bool Function()? shouldStartDsh;
+  final Future<String> Function(String token, int port, String home)? bindCacheAuthority;
 
   bool get _shouldStartDsh => shouldStartDsh?.call() ?? autoStartDsh;
 
@@ -81,6 +83,9 @@ class ComputerLink implements HostLink {
   int _missed = 0;
   bool _closed = false;
   bool _needsRelogin = false;
+  String? _cacheAuthority;
+
+  String? cacheAuthorityFor(DshClient client) => _hasDsh && identical(_client, client) ? _cacheAuthority : null;
 
   /// The computer has a DSH and the client is of it.
   bool get hasDsh => _hasDsh;
@@ -291,11 +296,21 @@ class ComputerLink implements HostLink {
     } on DshException catch (e) {
       throw HostLinkError(HostLinkErrorKind.tunnelFailed, appL10n.remoteErrDshTunnel, detail: '$e', retryable: true);
     }
+    final generation = client.mux.generation;
+    String? authority;
+    if (generation != null && bindCacheAuthority != null) {
+      try {
+        authority = await bindCacheAuthority!(dsh.token!, dsh.port!, generation.home);
+      } catch (_) {
+        // Secure storage failures only turn off caching for this connection.
+      }
+    }
     if (_closed) {
       await client.close().catchError((_) {});
       throw StateError('link closed');
     }
     _needsRelogin = false;
+    _cacheAuthority = authority;
     _publish(client, key, hasDsh: true);
     _watchMux(client);
     return client;
@@ -336,8 +351,7 @@ class ComputerLink implements HostLink {
   }
 
   /// Reconnects or restarts DSH alone, leaving the healthy agent host connection untouched.
-  Future<void> _recoverDsh() =>
-      _dshRecovery ??= _runDshRecovery().whenComplete(() => _dshRecovery = null);
+  Future<void> _recoverDsh() => _dshRecovery ??= _runDshRecovery().whenComplete(() => _dshRecovery = null);
 
   Future<void> _runDshRecovery() async {
     final agents = _agents;
@@ -369,12 +383,9 @@ class ComputerLink implements HostLink {
       if (!install) return pending;
       // Serialize install after any in-flight start/probe so the two never overlap.
       late final Future<void> tracked;
-      tracked = pending
-          .catchError((_) {})
-          .then((_) => _runUseDsh(install: true))
-          .whenComplete(() {
-            if (identical(_usingDsh, tracked)) _usingDsh = null;
-          });
+      tracked = pending.catchError((_) {}).then((_) => _runUseDsh(install: true)).whenComplete(() {
+        if (identical(_usingDsh, tracked)) _usingDsh = null;
+      });
       _usingDsh = tracked;
       return tracked;
     }

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The themed launcher glyph, centered in the small notification icon's alpha mask. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group
+        android:pivotX="55.476"
+        android:pivotY="53.7048"
+        android:scaleX="0.53"
+        android:scaleY="0.53"
+        android:translateX="-43.476"
+        android:translateY="-41.7048">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M35.6976,38.0592 C35.6976,35.1072 37.4688,33.336 40.4208,33.336 L54.5904,33.336 C66.9888,33.336 75.2544,41.6016 75.2544,53.4096 C75.2544,65.2176 66.3984,74.0736 54.5904,74.0736 L40.4208,74.0736 C37.4688,74.0736 35.6976,72.3024 35.6976,69.3504 L35.6976,59.904 L57.5424,47.5056 C59.0184,46.679 59.904,47.9189 59.1955,49.2768 L51.9336,62.2656 L54.5904,62.2656 C59.904,62.2656 63.4464,58.428 63.4464,53.4096 C63.4464,48.096 59.904,44.5536 54.5904,44.5536 L48.6864,44.5536 L35.6976,51.9336 Z" />
+    </group>
+</vector>

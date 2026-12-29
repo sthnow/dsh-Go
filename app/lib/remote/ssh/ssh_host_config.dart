@@ -28,6 +28,7 @@ class SshHostConfig {
     this.workingDirectory,
     this.hostKeyType,
     this.hostKeyFingerprint,
+    this.cacheGeneration,
   });
 
   /// Stable id (`ssh-<hex>`); also the secret-store namespace.
@@ -63,6 +64,9 @@ class SshHostConfig {
   final String? hostKeyType;
   final String? hostKeyFingerprint;
 
+  /// Partitions offline data after replacing login material without storing a derivative of it.
+  final String? cacheGeneration;
+
   String get address => port == 22 ? '$user@$host' : '$user@$host:$port';
 
   bool get usesDefaultCommand => launchCommand.trim() == defaultDshLaunchCommand;
@@ -88,6 +92,7 @@ class SshHostConfig {
     String? Function()? workingDirectory,
     String? Function()? hostKeyType,
     String? Function()? hostKeyFingerprint,
+    String? cacheGeneration,
   }) {
     final moved = (host != null && host != this.host) || (port != null && port != this.port);
     return SshHostConfig(
@@ -105,6 +110,7 @@ class SshHostConfig {
       workingDirectory: workingDirectory != null ? workingDirectory() : this.workingDirectory,
       hostKeyType: hostKeyType != null ? hostKeyType() : (moved ? null : this.hostKeyType),
       hostKeyFingerprint: hostKeyFingerprint != null ? hostKeyFingerprint() : (moved ? null : this.hostKeyFingerprint),
+      cacheGeneration: cacheGeneration ?? this.cacheGeneration,
     );
   }
 
@@ -123,6 +129,7 @@ class SshHostConfig {
     if (workingDirectory != null) 'workingDirectory': workingDirectory,
     if (hostKeyType != null) 'hostKeyType': hostKeyType,
     if (hostKeyFingerprint != null) 'hostKeyFingerprint': hostKeyFingerprint,
+    if (cacheGeneration != null) 'cacheGeneration': cacheGeneration,
   };
 
   static SshHostConfig? fromJson(Object? raw) {
@@ -158,6 +165,7 @@ class SshHostConfig {
       joinHive: raw['joinHive'] == true,
       hostKeyType: raw['hostKeyType'] as String?,
       hostKeyFingerprint: raw['hostKeyFingerprint'] as String?,
+      cacheGeneration: raw['cacheGeneration'] is String ? raw['cacheGeneration'] as String : null,
     );
   }
 
@@ -183,12 +191,27 @@ class SshHostConfig {
       other.joinHive == joinHive &&
       other.workingDirectory == workingDirectory &&
       other.hostKeyType == hostKeyType &&
-      other.hostKeyFingerprint == hostKeyFingerprint;
+      other.hostKeyFingerprint == hostKeyFingerprint &&
+      other.cacheGeneration == cacheGeneration;
 
   @override
-  int get hashCode =>
-      Object.hash(id, name, host, port, user, auth, launchCommand, dshMode, remotePort, compression, joinHive,
-          workingDirectory, hostKeyType, hostKeyFingerprint);
+  int get hashCode => Object.hash(
+    id,
+    name,
+    host,
+    port,
+    user,
+    auth,
+    launchCommand,
+    dshMode,
+    remotePort,
+    compression,
+    joinHive,
+    workingDirectory,
+    hostKeyType,
+    hostKeyFingerprint,
+    cacheGeneration,
+  );
 }
 
 /// The secret material for one SSH host, loaded from the [SecretStore].

@@ -141,9 +141,12 @@ void main() {
       expect(secrets.values[SshSecrets.passwordKey(sampleSsh.id)], 'hunter2');
 
       // A fresh container (app restart) reads the same host back.
+      final persisted = c.read(hostsProvider).ssh.single;
+      expect(persisted.cacheGeneration, isNotEmpty);
+      expect(persisted, sampleSsh.copyWith(cacheGeneration: persisted.cacheGeneration));
       final again = container();
       await loaded(again);
-      expect(again.read(hostsProvider).ssh.single, sampleSsh);
+      expect(again.read(hostsProvider).ssh.single, persisted);
       expect((await again.read(hostsProvider.notifier).loadSecrets(sampleSsh.id)).password, 'hunter2');
     });
 

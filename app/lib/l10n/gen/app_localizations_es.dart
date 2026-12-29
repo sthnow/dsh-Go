@@ -18294,8 +18294,14 @@ class L10nEs extends L10n {
   String get launchPreview => 'Vista previa';
 
   @override
+  String get launchAnimationEnabled => 'Reproducir animación de inicio';
+
+  @override
+  String get launchAnimationHint => 'Desactívala para omitir la pantalla de inicio de la app la próxima vez.';
+
+  @override
   String get launchFooter =>
-      'Imágenes y animaciones hasta 8 MB, videos hasta 30 MB. Se reproduce una vez al abrir desde cero; toca para omitir.';
+      'Imágenes y animaciones hasta 8 MB, videos hasta 30 MB. Toca durante la reproducción para omitirla.';
 
   @override
   String get launchChanged => 'Pantalla de inicio actualizada';
@@ -18613,6 +18619,13 @@ class L10nEs extends L10n {
 
   @override
   String get liveSettingsSwitch => 'Mostrar Actividad en vivo';
+
+  @override
+  String get liveLockScreenTitle => 'Mostrar nombres de chats en la pantalla de bloqueo';
+
+  @override
+  String get liveLockScreenTitleHint =>
+      'Solo para las actividades en vivo y según la privacidad del sistema. Los pasos, mensajes y botones se ocultan al bloquear el teléfono.';
 
   @override
   String get liveSettingsSubtitle =>
@@ -25917,6 +25930,16 @@ class L10nEs extends L10n {
 
   @override
   String get readListFailed => 'Sin actualizar · resultados anteriores';
+
+  @override
+  String get remoteCacheData => 'Guardar datos remotos en el teléfono';
+
+  @override
+  String get remoteCacheDataHint =>
+      'Guarda la lista de sesiones, los mensajes recientes y las imágenes. Con un complemento compatible se sincronizan los cambios. Al desactivar se borran las copias locales.';
+
+  @override
+  String get searchKwRemoteCacheData => 'caché sin conexión sincronización incremental imágenes';
 
   @override
   String get remoteDshMode => 'Gestión de instancia';

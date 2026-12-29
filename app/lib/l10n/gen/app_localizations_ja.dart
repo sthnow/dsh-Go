@@ -17318,7 +17318,13 @@ class L10nJa extends L10n {
   String get launchPreview => 'プレビュー';
 
   @override
-  String get launchFooter => '画像・アニメーションは8 MB以内、動画は30 MB以内。コールドスタート時に1回再生され、タップでスキップできます。';
+  String get launchAnimationEnabled => '起動アニメーションを再生';
+
+  @override
+  String get launchAnimationHint => 'オフにすると、次回の起動時にアプリ内の起動画面をスキップします。';
+
+  @override
+  String get launchFooter => '画像・アニメーションは8 MB以内、動画は30 MB以内。再生中にタップでスキップできます。';
 
   @override
   String get launchChanged => '起動画面を変更しました';
@@ -17622,6 +17628,12 @@ class L10nJa extends L10n {
 
   @override
   String get liveSettingsSwitch => 'ライブアクティビティを表示';
+
+  @override
+  String get liveLockScreenTitle => 'ロック画面にチャット名を表示';
+
+  @override
+  String get liveLockScreenTitleHint => 'ライブアクティビティのみ。システムのプライバシー設定に従います。ロック中は手順、本文、操作ボタンを表示しません。';
 
   @override
   String get liveSettingsSubtitle => '作業中・確認待ち・スマホ操作中に、進捗をステータスバーやロック画面、Dynamic Islandに表示します';
@@ -24559,6 +24571,15 @@ class L10nJa extends L10n {
 
   @override
   String get readListFailed => '未更新 · 前回の結果';
+
+  @override
+  String get remoteCacheData => 'リモートデータを端末に保存';
+
+  @override
+  String get remoteCacheDataHint => '会話一覧、最近のメッセージと画像を保存します。対応プラグインでは差分を同期します。オフにすると端末のコピーを削除します。';
+
+  @override
+  String get searchKwRemoteCacheData => 'キャッシュ オフライン 差分 同期 画像';
 
   @override
   String get remoteDshMode => 'インスタンス管理';

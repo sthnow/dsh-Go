@@ -471,15 +471,17 @@ class SettingsController extends Notifier<AppSettings> {
     final result = _cacheSettingsQueue.then((_) async {
       await _loaded;
       if (!ref.mounted) return;
-      final previous = ref.read(remoteDataCacheProvider);
-      if (!value) previous.revoke();
+      // The store watches these settings. Capture the previous generation as
+      // a command target, not a dependency of the settings controller.
+      final previous = value ? null : ref.container.read(remoteDataCacheProvider);
+      previous?.revoke();
       state = state.copyWith(cacheRemoteData: value);
       try {
         final prefs = await SharedPreferences.getInstance();
         if (!await prefs.setBool(_cacheRemoteDataKey, value)) throw StateError('cache preference not saved');
       } finally {
         // This also runs without an active chat, and even on preference failure.
-        if (!value) await previous.clear();
+        await previous?.clear();
       }
     });
     _cacheSettingsQueue = result.catchError((Object _) {});

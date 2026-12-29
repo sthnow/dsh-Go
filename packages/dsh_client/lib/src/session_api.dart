@@ -34,6 +34,24 @@ abstract interface class SessionListCarrier implements DshCarrier {
   Future<RpcResult> callSessionList(SessionArchiveFilter archivedFilter);
 }
 
+/// Optional versioned `session/list` carrier. The outer `listSync` envelope is
+/// deliberately separate from the Host's Typert arguments so old Hosts keep
+/// receiving the canonical `{_request:{}}` payload.
+abstract interface class SessionListSyncCarrier implements DshCarrier {
+  static const capability = 'remote.session.list.delta.v1';
+
+  Future<RpcResult> callSessionListSync(String? revision);
+}
+
+/// A complete client-side session-list baseline. [revision] is opaque to the
+/// client and is null when the Host did not negotiate versioned lists.
+class SessionListSnapshot {
+  SessionListSnapshot({required List<SessionSummary> rows, this.revision}) : rows = List.unmodifiable(rows);
+
+  final List<SessionSummary> rows;
+  final String? revision;
+}
+
 /// `queue` waits for the next turn; `steer` injects into the running turn's
 /// next step.
 enum PromptMode {
@@ -368,9 +386,143 @@ class DshClient {
     };
   }
 
+  /// Reads the complete list or applies one server-provided ordered delta.
+  /// Invalid deltas never become an empty list: a single unversioned full read
+  /// repairs the local baseline, then the format error is surfaced if that
+  /// repair itself fails.
+  Future<SessionListSnapshot> syncSessionList({SessionListSnapshot? base}) async {
+    final transport = carrier;
+    if (transport is! SessionListSyncCarrier ||
+        transport.peerCapabilities?.contains(SessionListSyncCarrier.capability) != true) {
+      return SessionListSnapshot(rows: await listSessions());
+    }
+    final result = await transport.callSessionListSync(base?.revision);
+    if (result case RpcError(:final error)) {
+      if (error.code == 'METHOD_NOT_ALLOWED' ||
+          error.code == 'REMOTE_SESSION_LIST_DELTA_UNSUPPORTED' ||
+          base != null && error.code == 'INVALID_MESSAGE') {
+        return SessionListSnapshot(rows: await _strictSessionRows());
+      }
+      throw error;
+    }
+    try {
+      final success = result as RpcOk;
+      if (success.attachments.isNotEmpty) throw const _SessionListSyncFormatException();
+      final raw = success.value;
+      final legacy = asMap(raw);
+      final legacyItems = legacy != null && legacy.length == 1 ? asList(legacy['items']) : null;
+      if (legacyItems != null) {
+        // A versioned request that lost its marker is not an authoritative
+        // replacement for an existing baseline: older Hosts may have applied
+        // their compatibility row cap. Preserve the current display by
+        // surfacing a failure; the caller keeps its last successful state.
+        if (base != null) throw const DshProtocolException('Host returned an unversioned session list');
+        final rows = legacyItems.map(SessionSummary.fromJson).toList(growable: false);
+        _ensureUniqueSessionIds(rows);
+        return SessionListSnapshot(rows: rows);
+      }
+      return _parseSessionListSnapshot(result.value, base);
+    } on _SessionListSyncFormatException {
+      return SessionListSnapshot(rows: await _strictSessionRows());
+    }
+  }
+
+  Future<List<SessionSummary>> _strictSessionRows() async {
+    final value = asMap(await rpc.call('session/list', {'_request': <String, Object?>{}}));
+    final items = asList(value?['items']);
+    if (value == null || value.length != 1 || items == null) {
+      throw const DshProtocolException('Host returned an incomplete session list');
+    }
+    final rows = items.map(SessionSummary.fromJson).toList(growable: false);
+    _ensureUniqueSessionIds(rows);
+    return rows;
+  }
+
   static List<SessionSummary> _sessionRows(Object? result) {
     final value = asMapOrEmpty(result);
     return asListOrEmpty(value['items']).map(SessionSummary.fromJson).toList(growable: false);
+  }
+
+  static SessionListSnapshot _parseSessionListSnapshot(Object? result, SessionListSnapshot? base) {
+    final value = asMap(result);
+    final items = asList(value?['items']);
+    final sync = asMap(value?['listSync']);
+    if (value == null || items == null || sync == null) throw const _SessionListSyncFormatException();
+    final rows = items.map(SessionSummary.fromJson).toList(growable: false);
+    final revision = _sessionListRevision(sync['revision']);
+    final count = asInt(sync['count']);
+    if (count == null || count < 0) throw const _SessionListSyncFormatException();
+    final baseRevision = asString(sync['base']);
+    if (baseRevision == null) {
+      if (sync.containsKey('removed') || sync.containsKey('positions') || count != rows.length) {
+        throw const _SessionListSyncFormatException();
+      }
+      _ensureUniqueSessionIds(rows);
+      return SessionListSnapshot(rows: rows, revision: revision);
+    }
+    if (base == null || base.revision != baseRevision) throw const _SessionListSyncFormatException();
+    final removed = asList(sync['removed']);
+    final positions = asList(sync['positions']);
+    if (removed == null || positions == null || positions.length != rows.length) {
+      throw const _SessionListSyncFormatException();
+    }
+    final removedIds = removed.whereType<String>().toList(growable: false);
+    if (removedIds.length != removed.length || removedIds.toSet().length != removedIds.length) {
+      throw const _SessionListSyncFormatException();
+    }
+    _ensureUniqueSessionIds(rows);
+    final oldById = <String, SessionSummary>{};
+    for (final row in base.rows) {
+      if (oldById.containsKey(row.sessionId)) {
+        throw const _SessionListSyncFormatException();
+      }
+      oldById[row.sessionId] = row;
+    }
+    final removedSet = removedIds.toSet();
+    if (removedSet.any((id) => !oldById.containsKey(id))) throw const _SessionListSyncFormatException();
+    final changedIds = rows.map((row) => row.sessionId).toSet();
+    if (changedIds.any((id) => removedSet.contains(id))) throw const _SessionListSyncFormatException();
+    final survivorRows = [
+      for (final row in base.rows)
+        if (!removedSet.contains(row.sessionId) && !changedIds.contains(row.sessionId)) row,
+    ];
+    if (survivorRows.length + rows.length != count) throw const _SessionListSyncFormatException();
+    final positionsInt = <int>[];
+    var previous = -1;
+    for (final value in positions) {
+      final position = asInt(value);
+      if (position == null || position <= previous || position < 0 || position >= count) {
+        throw const _SessionListSyncFormatException();
+      }
+      positionsInt.add(position);
+      previous = position;
+    }
+    final merged = List<SessionSummary?>.filled(count, null);
+    for (var i = 0; i < rows.length; i++) {
+      merged[positionsInt[i]] = rows[i];
+    }
+    var survivor = 0;
+    for (var i = 0; i < merged.length; i++) {
+      if (merged[i] == null) merged[i] = survivorRows[survivor++];
+    }
+    if (survivor != survivorRows.length) throw const _SessionListSyncFormatException();
+    return SessionListSnapshot(rows: [for (final row in merged) row!], revision: revision);
+  }
+
+  static String _sessionListRevision(Object? value) {
+    final revision = asString(value);
+    if (revision == null ||
+        !RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$').hasMatch(revision)) {
+      throw const _SessionListSyncFormatException();
+    }
+    return revision;
+  }
+
+  static void _ensureUniqueSessionIds(List<SessionSummary> rows) {
+    final ids = rows.map((row) => row.sessionId).toList(growable: false);
+    if (ids.any((id) => id.isEmpty) || ids.toSet().length != ids.length) {
+      throw const _SessionListSyncFormatException();
+    }
   }
 
   /// `session/create`. Pass [workspaceId] to attach the session to a
@@ -1092,6 +1244,19 @@ class DshClient {
     );
     return controller.stream;
   }
+}
+
+final class _SessionListSyncFormatException implements FormatException {
+  const _SessionListSyncFormatException();
+
+  @override
+  String get message => 'Invalid versioned session list response';
+
+  @override
+  int? get offset => null;
+
+  @override
+  String? get source => null;
 }
 
 class _Resync implements Exception {

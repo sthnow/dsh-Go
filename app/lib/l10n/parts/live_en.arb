@@ -28,6 +28,8 @@
   "livePublicFailed": "DSH ran into an error",
   "liveSettingsTitle": "Live activity",
   "liveSettingsSwitch": "Show live activity",
+  "liveLockScreenTitle": "Show chat names on the lock screen",
+  "liveLockScreenTitleHint": "Live activities only, subject to system privacy settings. Steps, messages and actions stay hidden while locked.",
   "liveSettingsSubtitle": "Show progress in the status bar, lock screen, or island while DSH works, waits on you, or controls the phone",
   "liveSettingsFooter": "Uses Android 16 Live Updates and HyperOS Focus: supported on Pixel, OPPO/OnePlus/realme ColorOS 16 (Fluid Cloud), Honor MagicOS 10 (Magic Capsule), Xiaomi/Redmi HyperOS 3.1+ (Super Island) & Focus, Samsung One UI 8+ (Now Bar), and global vivo OriginOS 6.",
   "liveUnsupported": "Not supported on this system",

@@ -251,6 +251,8 @@ class NotifyAction {
   final String? actionId;
 }
 
+typedef LiveTaskProgress = ({int value, int max, String kind, String? step});
+
 /// What the live activity is told: whether it is on, the pet whose pictures
 /// it shows, and what the agent does ([LiveActivity]; null: nothing).
 @immutable
@@ -267,8 +269,10 @@ class LivePush {
     this.canStop,
     this.accentArgb,
     this.badgeCount,
+    this.taskProgress,
     this.locale,
     this.forceRefresh,
+    this.showLockedTitle,
   });
 
   final bool enabled;
@@ -282,8 +286,10 @@ class LivePush {
   final bool? canStop;
   final int? accentArgb;
   final int? badgeCount;
+  final LiveTaskProgress? taskProgress;
   final String? locale;
   final bool? forceRefresh;
+  final bool? showLockedTitle;
 
   Map<String, Object?> toMap() => {
     'enabled': enabled,
@@ -297,8 +303,11 @@ class LivePush {
     'canStop': ?canStop,
     'accentArgb': ?accentArgb,
     'badgeCount': ?badgeCount,
+    if (taskProgress case final progress?)
+      'taskProgress': {'value': progress.value, 'max': progress.max, 'kind': progress.kind, 'step': ?progress.step},
     'locale': ?locale,
     'forceRefresh': ?forceRefresh,
+    'showLockedTitle': ?showLockedTitle,
   };
 
   @override
@@ -315,8 +324,10 @@ class LivePush {
       other.canStop == canStop &&
       other.accentArgb == accentArgb &&
       other.badgeCount == badgeCount &&
+      other.taskProgress == taskProgress &&
       other.locale == locale &&
-      other.forceRefresh == forceRefresh;
+      other.forceRefresh == forceRefresh &&
+      other.showLockedTitle == showLockedTitle;
 
   @override
   int get hashCode => Object.hash(
@@ -331,8 +342,10 @@ class LivePush {
     canStop,
     accentArgb,
     badgeCount,
+    taskProgress,
     locale,
     forceRefresh,
+    showLockedTitle,
   );
 }
 
@@ -509,9 +522,7 @@ class NotifyChannel {
       if (stillCurrent?.call() == false) return false;
       final system = await status().timeout(const Duration(seconds: 2));
       if (stillCurrent?.call() == false) return false;
-      final channelOpen = post.attention
-          ? system.attention
-          : (post.kind == 'failed' ? system.failed : system.done);
+      final channelOpen = post.attention ? system.attention : (post.kind == 'failed' ? system.failed : system.done);
       if (!system.native || !system.enabled || !channelOpen) return false;
       await _methods
           .invokeMethod<void>('show', post.toMap(ohos: Platform.operatingSystem == 'ohos'))

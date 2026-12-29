@@ -50,6 +50,54 @@ class _MemoryCarrier extends DshCarrier {
   Future<void> close() async {}
 }
 
+class _SessionListSyncCarrier extends _MemoryCarrier implements SessionListSyncCarrier {
+  @override
+  Set<String> get peerCapabilities => {SessionListSyncCarrier.capability};
+
+  final requests = <String?>[];
+  bool malformed = false;
+
+  @override
+  Future<RpcResult> call(String endpoint, Map<String, Object?> args, {Duration? timeout}) async {
+    if (endpoint == 'session/list') {
+      return const RpcOk({
+        'items': [
+          {'sessionId': 'a', 'updatedAt': 1},
+          {'sessionId': 'b', 'updatedAt': 2},
+        ],
+      });
+    }
+    return super.call(endpoint, args, timeout: timeout);
+  }
+
+  @override
+  Future<RpcResult> callSessionListSync(String? revision) async {
+    requests.add(revision);
+    if (malformed) return const RpcOk({'items': <Object?>[], 'hasMore': true});
+    if (revision == null) {
+      return const RpcOk({
+        'items': [
+          {'sessionId': 'a', 'updatedAt': 1},
+          {'sessionId': 'b', 'updatedAt': 2},
+        ],
+        'listSync': {'revision': '11111111-1111-4111-8111-111111111111', 'count': 2},
+      });
+    }
+    return const RpcOk({
+      'items': [
+        {'sessionId': 'c', 'updatedAt': 3},
+      ],
+      'listSync': {
+        'base': '11111111-1111-4111-8111-111111111111',
+        'revision': '22222222-2222-4222-8222-222222222222',
+        'count': 2,
+        'removed': ['b'],
+        'positions': [0],
+      },
+    });
+  }
+}
+
 class _MemoryLink implements DshMuxLink {
   _MemoryLink(this.carrier);
 
@@ -119,6 +167,28 @@ void main() {
     expect((await client.listSessionsFor(SessionArchiveFilter.archived)).single.sessionId, 's1');
     expect(() => client.connection, throwsStateError);
     await expectLater(client.rpc.call('bad endpoint'), throwsArgumentError);
+  });
+
+  test('session list sync applies an ordered delta and carries the next revision', () async {
+    final carrier = _SessionListSyncCarrier();
+    final client = await DshClient.connectCarrier(carrier, muxOptions: fastMux);
+    addTearDown(client.close);
+
+    final first = await client.syncSessionList();
+    expect(first.rows.map((row) => row.sessionId), ['a', 'b']);
+    expect(first.revision, '11111111-1111-4111-8111-111111111111');
+
+    final second = await client.syncSessionList(base: first);
+    expect(second.rows.map((row) => row.sessionId), ['c', 'a']);
+    expect(second.revision, '22222222-2222-4222-8222-222222222222');
+    expect(carrier.requests, [null, first.revision]);
+  });
+
+  test('session list sync falls back to a strict full list for incomplete responses', () async {
+    final carrier = _SessionListSyncCarrier()..malformed = true;
+    final client = await DshClient.connectCarrier(carrier, muxOptions: fastMux);
+    addTearDown(client.close);
+    expect((await client.syncSessionList()).rows.map((row) => row.sessionId), ['a', 'b']);
   });
 
   test('link loss reconnects, a new generation reopens streams', () async {

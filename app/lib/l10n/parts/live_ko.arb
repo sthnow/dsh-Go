@@ -28,6 +28,8 @@
   "livePublicFailed": "DSH에 오류가 발생했어요",
   "liveSettingsTitle": "실시간 알림",
   "liveSettingsSwitch": "실시간 알림 표시",
+  "liveLockScreenTitle": "잠금 화면에 대화 이름 표시",
+  "liveLockScreenTitleHint": "실시간 알림에만 적용되며 시스템 개인정보 보호 설정을 따릅니다. 잠금 중에는 작업 단계, 메시지, 버튼이 숨겨집니다.",
   "liveSettingsSubtitle": "작업 중이거나 확인을 기다리거나 휴대폰을 제어할 때 상태 표시줄, 잠금 화면, 다이내믹 아일랜드에 진행 상황을 표시해요",
   "liveSettingsFooter": "Android 16 Live Updates와 HyperOS 포커스 알림 기반: Pixel, OPPO/OnePlus/realme ColorOS 16(Fluid Cloud), 아너 MagicOS 10(Magic Capsule), 샤오미/Redmi HyperOS 3.1+(Super Island) 및 포커스 알림, 삼성 One UI 8+(Now Bar), 글로벌 vivo OriginOS 6을 지원해요.",
   "liveUnsupported": "이 시스템에서는 실시간 알림을 지원하지 않아요",

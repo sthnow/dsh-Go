@@ -31715,10 +31715,22 @@ abstract class L10n {
   /// **'预览'**
   String get launchPreview;
 
+  /// No description provided for @launchAnimationEnabled.
+  ///
+  /// In zh, this message translates to:
+  /// **'播放启动动画'**
+  String get launchAnimationEnabled;
+
+  /// No description provided for @launchAnimationHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'关闭后，下次启动时跳过应用内启动画面'**
+  String get launchAnimationHint;
+
   /// No description provided for @launchFooter.
   ///
   /// In zh, this message translates to:
-  /// **'图片、动图 8 MB 以内，视频 30 MB 以内。冷启动时完整播放一遍，轻点可跳过'**
+  /// **'图片、动图 8 MB 以内，视频 30 MB 以内。播放时轻点可跳过'**
   String get launchFooter;
 
   /// No description provided for @launchChanged.
@@ -32302,6 +32314,18 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'显示实时活动'**
   String get liveSettingsSwitch;
+
+  /// No description provided for @liveLockScreenTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'锁屏显示会话名'**
+  String get liveLockScreenTitle;
+
+  /// No description provided for @liveLockScreenTitleHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'仅实时活动有效，仍受系统锁屏隐私设置限制。锁屏不显示步骤、正文或操作按钮。'**
+  String get liveLockScreenTitleHint;
 
   /// No description provided for @liveSettingsSubtitle.
   ///
@@ -44800,6 +44824,24 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'未更新 · 上次结果'**
   String get readListFailed;
+
+  /// No description provided for @remoteCacheData.
+  ///
+  /// In zh, this message translates to:
+  /// **'本地保存远程数据'**
+  String get remoteCacheData;
+
+  /// No description provided for @remoteCacheDataHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'在手机上保存会话列表、近期消息和图片。配合支持的插件可增量同步。关闭会删除本地副本。'**
+  String get remoteCacheDataHint;
+
+  /// No description provided for @searchKwRemoteCacheData.
+  ///
+  /// In zh, this message translates to:
+  /// **'缓存 本地 离线 增量 同步 图片 流量 cache'**
+  String get searchKwRemoteCacheData;
 
   /// No description provided for @remoteDshMode.
   ///

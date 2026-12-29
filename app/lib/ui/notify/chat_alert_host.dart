@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../feel/feel.dart';
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
+import '../../state/live_results.dart';
 import '../../state/notify_state.dart';
 import '../bots/bot_alerts.dart';
 import '../common/discard_guard.dart';
@@ -48,6 +49,9 @@ class _ChatAlertHostState extends ConsumerState<ChatAlertHost> {
     // terminal alerts before inactive clears, while inactive -> resumed drops them.
     ref.read(appForegroundProvider.notifier).set(_onScreen(state));
     ref.read(appInactiveProvider.notifier).set(state == AppLifecycleState.inactive);
+    if (state == AppLifecycleState.resumed && ref.exists(androidLiveResultProvider)) {
+      ref.read(androidLiveResultProvider.notifier).clear();
+    }
   }
 
   @override

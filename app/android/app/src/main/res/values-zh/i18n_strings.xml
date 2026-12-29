@@ -47,6 +47,11 @@
     <string name="notify_new_reminder">有新提醒</string>
     <string name="live_channel">实时活动</string>
     <string name="live_channel_description">DSH 在干活、等你处理或在操作手机时，显示在状态栏和锁屏上</string>
+    <string name="live_chip_working">执行中</string>
+    <string name="live_progress_steps">已完成 %1$d/%2$d 项</string>
+    <string name="live_progress_plan">计划进度 · %1$d%%</string>
+    <string name="live_unlock_approve">等你确认 · 解锁后处理</string>
+    <string name="live_unlock_reply">等你回答 · 解锁后回复</string>
     <string name="live_chip_phone">操作中</string>
     <string name="live_chip_paused">已暂停</string>
     <string name="live_phone_pause">暂停</string>

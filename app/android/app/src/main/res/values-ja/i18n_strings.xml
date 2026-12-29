@@ -44,6 +44,11 @@
     <string name="notify_new_reminder">新しい通知</string>
     <string name="live_channel">ライブアクティビティ</string>
     <string name="live_channel_description">DSH の作業中・確認待ち・スマホ操作中の状態をステータスバーとロック画面に表示</string>
+    <string name="live_chip_working">作業中</string>
+    <string name="live_progress_steps">%1$d/%2$d 件完了</string>
+    <string name="live_progress_plan">計画の進捗 · %1$d%%</string>
+    <string name="live_unlock_approve">確認待ち · ロックを解除して確認</string>
+    <string name="live_unlock_reply">回答待ち · ロックを解除して回答</string>
     <string name="live_chip_phone">操作中</string>
     <string name="live_chip_paused">一時停止</string>
     <string name="live_phone_pause">一時停止</string>

@@ -1,19 +1,24 @@
 import 'package:dsh_app/remote/secret_store.dart';
+import 'package:dsh_app/remote/relay/relay_backend.dart' show RelayCachePinBackend;
+import 'package:dsh_app/remote/cache/remote_data_cache.dart';
 import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/account_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/computers_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/read_list_epoch.dart';
 import 'package:dsh_app/state/read_list_identity.dart';
 import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_client/dsh_client.dart';
+import 'package:dsh_remote/dsh_remote.dart' show gatewayKeyHash;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../plugins/support/fake_plugin_host.dart';
+import '../remote/support/fake_relay.dart';
 import 'read_list_refresh_test.dart' show SwitchConnection, switchConnectionProvider;
 
 class _Host extends ActiveHostController {
@@ -21,6 +26,12 @@ class _Host extends ActiveHostController {
   final HostRef initial;
   @override
   HostRef build() => initial;
+}
+
+class _PairConnection extends SwitchConnection {
+  _PairConnection(super.initial);
+
+  void reject() => state = AsyncError(const HostLinkError(HostLinkErrorKind.authFailed, 'refused'), StackTrace.current);
 }
 
 class _Hosts extends HostsController {
@@ -68,6 +79,14 @@ class _Server extends RelayServerController {
   void set(String? value) => state = value;
 }
 
+class _PinnedRelay extends FakeRelayBackend implements RelayCachePinBackend {
+  _PinnedRelay({required super.user, required super.hosts});
+  String? pin = 'fixture-verified-key';
+
+  @override
+  Future<String?> pinnedHostIdentityForCache(String hostId) async => hostId == 'device' ? pin : null;
+}
+
 const ssh = SshHostConfig(
   id: 'same-id',
   name: 'Work',
@@ -88,6 +107,61 @@ void main() {
     addTearDown(c.dispose);
     return c;
   }
+
+  test('a verified pairing keeps its own cache on return and retires it on refusal', () async {
+    final pairing = PairedComputer.fromJson({'name': 'Desk', 'key': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'})!;
+    final host = HostRef.computer(gatewayKeyHash(pairing.key));
+    SharedPreferences.setMockInitialValues({ComputersController.prefsKey: '[{"name":"Desk","key":"${pairing.key}"}]'});
+    final client = DshClient.withCarrier(FakePluginCarrier());
+    addTearDown(client.close);
+    await client.mux.ready();
+    HostConnection verified({String? authority = 'verified-instance-a', bool hasDsh = true}) => HostConnection(
+      client: client,
+      isLocal: false,
+      kind: HostKind.computer,
+      hostId: host.id,
+      hasDsh: hasDsh,
+      verifiedPairing: (key: pairing.key, generation: pairing.cacheGeneration),
+      gatewayCacheAuthority: authority,
+    );
+    final fixture = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(() => _Host(host)),
+        switchConnectionProvider.overrideWith(() => _PairConnection(null)),
+        activeConnectionProvider.overrideWith((ref) => ref.watch(switchConnectionProvider)),
+        settingsProvider.overrideWith(_Settings.new),
+      ],
+    );
+    addTearDown(fixture.dispose);
+    final computers = fixture.read(computersProvider.notifier);
+    await computers.ready;
+    final connection = fixture.read(switchConnectionProvider.notifier) as _PairConnection;
+    expect(fixture.read(remoteCacheScopeProvider), isEmpty, reason: 'a saved name and key alone are not a cold grant');
+    connection.set(verified(authority: null));
+    expect(fixture.read(remoteCacheScopeProvider), isEmpty);
+    connection.set(verified());
+    final first = fixture.read(remoteCacheScopeProvider);
+    final firstList = fixture.read(readListIdentityProvider);
+    expect(first, isNotEmpty, reason: 'the authenticated pairing can keep a local copy');
+    expect(firstList, isNotNull);
+    connection.set(null);
+    expect(fixture.read(remoteCacheScopeProvider), first);
+    expect(fixture.read(readListIdentityProvider), firstList);
+    await computers.rename(host.id, 'Renamed');
+    expect(fixture.read(remoteCacheScopeProvider), first);
+    connection.set(verified(authority: 'verified-instance-b'));
+    expect(fixture.read(remoteCacheScopeProvider), isNot(first));
+    expect(fixture.read(remoteCacheScopeProvider), isNotEmpty);
+    connection.reject();
+    expect(fixture.read(remoteCacheScopeProvider), isEmpty);
+    expect(fixture.read(readListIdentityProvider), isNull);
+    connection.set(null);
+    expect(fixture.read(remoteCacheScopeProvider), isEmpty, reason: 'a retry cannot revive a denied snapshot');
+    connection.set(verified());
+    expect(fixture.read(remoteCacheScopeProvider), first, reason: 'a new authorized proof can reopen its own snapshot');
+    connection.set(verified(hasDsh: false));
+    expect(fixture.read(remoteCacheScopeProvider), isEmpty);
+  });
 
   test('unknown, unloaded and unpinned SSH identities fail closed', () {
     final hosts = _Hosts(const HostsState());
@@ -211,6 +285,136 @@ void main() {
     expect(c.read(readListIdentityProvider), isNull);
     account.set(const AccountState(phase: AccountPhase.signingIn));
     expect(c.read(readListIdentityProvider), isNull);
+  });
+
+  test('relay disk owner survives a fresh container without inheriting its live epoch', () async {
+    const owner = RelayAccountState(
+      available: true,
+      user: RelayUser(id: 'owner', displayName: 'User', provider: 'github'),
+      hosts: [RelayHost(id: 'device', name: 'Device', online: false, fingerprint: 'pinned', harnessVersion: 'v1')],
+    );
+    Future<ProviderContainer> open() async {
+      final c = container([
+        activeHostProvider.overrideWith(() => _Host(const HostRef.relay('device'))),
+        relayServerProvider.overrideWith(() => _Server(null)),
+        relayAccountProvider.overrideWith(() => _Relay(owner)),
+      ]);
+      await c.read(relayAccountProvider.future);
+      return c;
+    }
+
+    final warm = await open();
+    final live = warm.read(readListIdentityProvider)!;
+    warm.read(readListCredentialEpochProvider.notifier).advance();
+    expect(warm.read(readListIdentityProvider), isNot(live));
+    final disk = warm.read(remoteDiskIdentityProvider)!;
+    final cold = await open();
+    expect(cold.read(remoteDiskIdentityProvider), disk);
+    (cold.read(relayAccountProvider.notifier) as _Relay).set(
+      owner.copyWith(
+        user: () => const RelayUser(id: 'other', displayName: 'User', provider: 'github'),
+      ),
+    );
+    expect(cold.read(remoteDiskIdentityProvider), isNot(disk));
+  });
+
+  test('relay cold start can verify cache ownership without the remote directory', () async {
+    const user = RelayUser(id: 'same-phone', displayName: 'Fixture', accountId: 'account-a', provider: 'github');
+    const host = RelayHost(
+      id: 'device',
+      name: 'Fixture',
+      online: true,
+      fingerprint: 'fixture-fingerprint',
+      identityKey: 'fixture-verified-key',
+      harnessVersion: 'v1',
+    );
+    ProviderContainer open(_PinnedRelay backend) => container([
+      activeHostProvider.overrideWith(() => _Host(const HostRef.relay('device'))),
+      settingsProvider.overrideWith(_Settings.new),
+      relayBackendProvider.overrideWithValue(backend),
+      relayServerProvider.overrideWith(() => _Server(null)),
+    ]);
+    Future<String> settle(ProviderContainer c) async {
+      c.listen(remoteCacheScopeProvider, (_, _) {});
+      for (var i = 0; i < 30; i++) {
+        final scope = c.read(remoteCacheScopeProvider);
+        if (scope.isNotEmpty) return scope;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await c.pump();
+      }
+      return c.read(remoteCacheScopeProvider);
+    }
+
+    final online = open(_PinnedRelay(user: user, hosts: [host]));
+    await online.read(relayAccountProvider.future);
+    final key = await settle(online);
+    expect(key, isNotEmpty);
+    await Future<void>.delayed(Duration.zero);
+    expect((await SharedPreferences.getInstance()).getKeys().any((k) => k.startsWith('remote_cache_owner.')), isTrue);
+
+    _PinnedRelay offline(RelayUser? current) =>
+        _PinnedRelay(user: current, hosts: [])..listError = StateError('offline');
+    expect(await settle(open(offline(user))), key);
+    expect(await settle(open(offline(user)..pin = 'new-pin')), isEmpty);
+    expect(await settle(open(offline(null))), isEmpty);
+    expect(
+      await settle(
+        open(
+          offline(const RelayUser(id: 'same-phone', displayName: 'Other', accountId: 'account-b', provider: 'github')),
+        ),
+      ),
+      isEmpty,
+    );
+    expect(
+      await settle(open(_PinnedRelay(user: user, hosts: []))),
+      isEmpty,
+      reason: 'a successful directory with no such membership is not an offline miss',
+    );
+  });
+
+  test('SSH cold boot restores only the verified config and resolved path', () async {
+    final client = DshClient.withCarrier(FakePluginCarrier());
+    addTearDown(client.close);
+    final secrets = MemorySecretStore();
+    final c = container([
+      activeHostProvider.overrideWith(() => _Host(const HostRef.ssh('same-id'))),
+      settingsProvider.overrideWith(_Settings.new),
+      secretStoreProvider.overrideWithValue(secrets),
+      readListLiveConnectionProvider.overrideWith((ref) => ref.watch(switchConnectionProvider).value),
+    ]);
+    final hosts = c.read(hostsProvider.notifier);
+    await hosts.ready;
+    await hosts.saveSsh(ssh, secrets: const SshSecrets(password: 'fixture-one'));
+    final verified = c.read(hostsProvider).sshById(ssh.id);
+    final connection = HostConnection(
+      client: client,
+      isLocal: false,
+      kind: HostKind.ssh,
+      hostId: ssh.id,
+      workingDirectory: '/resolved/a',
+      verifiedSshConfig: verified,
+    );
+    c.read(switchConnectionProvider.notifier).set(connection);
+    final live = c.read(remoteDiskIdentityProvider);
+    expect(live, isNotNull);
+    await Future<void>.delayed(Duration.zero);
+    final cold = container([
+      activeHostProvider.overrideWith(() => _Host(const HostRef.ssh('same-id'))),
+      secretStoreProvider.overrideWithValue(secrets),
+    ]);
+    cold.listen(remoteDiskIdentityProvider, (_, _) {});
+    await cold.read(hostsProvider.notifier).ready;
+    cold.read(remoteDiskIdentityProvider);
+    await Future<void>.delayed(Duration.zero);
+    await cold.pump();
+    expect(cold.read(remoteDiskIdentityProvider), live);
+
+    await hosts.saveSsh(ssh, secrets: const SshSecrets(password: 'fixture-two'));
+    expect(c.read(remoteDiskIdentityProvider), isNull, reason: 'the old client cannot stamp new credentials');
+    c.read(switchConnectionProvider.notifier).set(null);
+    c.read(remoteDiskIdentityProvider);
+    await Future<void>.delayed(Duration.zero);
+    expect(c.read(remoteDiskIdentityProvider), isNull, reason: 'the previous directory proof cannot reopen the cache');
   });
 
   test('relay server/account/pinned device fingerprint all isolate snapshots', () async {

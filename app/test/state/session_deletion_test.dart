@@ -6,6 +6,7 @@ import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/drawer_view_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/image_snapshots.dart';
+import 'package:dsh_app/state/read_list_cache.dart';
 import 'package:dsh_app/state/read_list_identity.dart';
 import 'package:dsh_app/state/session_deletion_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
@@ -37,6 +38,7 @@ class _Backend implements SessionDeletionBackend {
     supportCalls++;
     return support;
   }
+
   @override
   Future<void> delete(DshClient client, String sessionId) async {
     calls.add(sessionId);
@@ -64,6 +66,7 @@ void main() {
   Future<(ProviderContainer, FakeWorkspaceHost, _Backend)> start({
     bool running = false,
     ImageSnapshots? snapshots,
+    ReadListIdentity? identity,
   }) async {
     final host = FakeWorkspaceHost();
     host.seedSession('s1', 'First', DateTime.now(), running: running);
@@ -76,7 +79,7 @@ void main() {
         switchConnectionProvider.overrideWith(() => SwitchConnection(connection)),
         activeConnectionProvider.overrideWith((ref) => ref.watch(switchConnectionProvider)),
         activeHostProvider.overrideWith(_SwitchHost.new),
-        readListIdentityProvider.overrideWithValue(null),
+        readListIdentityProvider.overrideWithValue(identity),
         sessionDeletionBackendProvider.overrideWithValue(backend),
         imageSnapshotsProvider.overrideWithValue(snapshots ?? _Snapshots()),
       ],
@@ -197,6 +200,38 @@ void main() {
     expect(result.retired, isTrue);
     expect(backend.calls, ['s1']);
     expect(container.read(currentSessionProvider), 's2');
+  });
+
+  test('a late successful removal invalidates only the departed owner’s warm list', () async {
+    final a = ReadListIdentity.of(['owner-a']);
+    final b = ReadListIdentity.of(['owner-b']);
+    final (container, _, backend) = await start(identity: a);
+    final cache = container.read(readListCacheProvider);
+    final client = container.read(activeConnectionProvider).value!.client;
+    final aKey = readListKey(a, ReadListKind.sessions, 'all')!;
+    final bKey = readListKey(b, ReadListKind.sessions, 'all')!;
+    final rows = container.read(sessionsProvider).value!;
+    for (final key in [aKey, bKey]) {
+      final source = cache.stamp(rows.toList(), key.identity, client);
+      expect(
+        cache.put(
+          key,
+          source,
+          () => CachedSessions(sessions: source, bots: const [], workspaceVersion: null, scoped: false),
+        ),
+        isTrue,
+      );
+    }
+    backend.gates['s1'] = Completer<void>();
+    final operation = container.read(sessionDeletionProvider.notifier).delete(['s1'], owner: owner(container));
+    await Future<void>.delayed(Duration.zero);
+    expect(backend.calls, ['s1']);
+    (container.read(activeHostProvider.notifier) as _SwitchHost).set(const HostRef.ssh('different'));
+    expect(cache.get<CachedSessions>(aKey), isNotNull, reason: 'the request alone does not remove the cached list');
+    backend.gates['s1']!.complete();
+    await operation;
+    expect(cache.get<CachedSessions>(aKey), isNull, reason: 'a late ACK must not let A show its deleted row on return');
+    expect(cache.get<CachedSessions>(bKey), isNotNull);
   });
 
   test('duplicate intent is busy and does not send twice', () async {

@@ -132,6 +132,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
   }
 
   HostRef? _host;
+  String _diskScope = '';
 
   /// Bumped by every build and refresh: only the newest load may land.
   int _loadSeq = 0;
@@ -139,6 +140,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
   List<SessionSummary> _all = const [];
   Set<String> _archived = const {};
   ReadListOrigin? _origin;
+  bool _confirmedRead = false;
   Future<List<SessionSummary>>? _buildRead;
 
   /// A refresh asked for while the build's list was being read: it reads
@@ -187,6 +189,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
   Future<List<SessionSummary>> build() async {
     final r = ref;
     _listsOut = 0;
+    _confirmedRead = false;
     _retireArchives();
     ref.listen(activeHostProvider, (previous, next) {
       if (previous != next && _hasArchivePlans) {
@@ -198,14 +201,19 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     // Which conversation is the companion's is read from preferences after
     // launch: hide it from the drawer as soon as that's known.
     ref.listen(companionSessionFilterProvider, (_, _) {
-      if (state.hasValue && !state.isLoading) state = AsyncData(_visible());
+      if (state.hasValue && !state.isLoading) {
+        unawaited(_persistSessionViews(r));
+        state = AsyncData(_visible());
+      }
     });
     final seq = ++_loadSeq;
     final host = ref.watch(activeHostProvider);
-    if (host != _host) {
+    final diskScope = ref.watch(remoteCacheScopeProvider);
+    if (host != _host || diskScope != _diskScope) {
       // Rows of the previous host never mix into this one's. (Riverpod still
       // shows them as the reload's previous value until the new list lands.)
       _host = host;
+      _diskScope = diskScope;
       _all = const [];
       _deleted.clear();
       _deleting.clear();
@@ -273,18 +281,24 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     unawaited(conn.client.mux.start().then<void>((_) {}, onError: (Object _) {}));
     // session/list includes archived sessions; workspacesProvider owns the
     // single workspace/follow stream and exposes archivedSessionIds.
-    void syncArchived(List<String>? archived, {required bool emit}) {
-      if (!r.mounted || archived == null) return;
-      final next = archived.toSet();
-      if (next.length == _archived.length && _archived.containsAll(next)) return;
-      _archived = next;
-      // While a list loads, it picks the new set up itself.
-      if (emit && state.hasValue && !state.isLoading) state = AsyncData(_visible());
+    void syncRegistry(WorkspacesState registry, WorkspacesState? previous) {
+      if (!r.mounted || !registry.ready || !r.read(readListCacheProvider).current(registry, identity, conn.client)) {
+        return;
+      }
+      final changed =
+          (previous?.ready != true || !identical(previous!.archivedSessionIds, registry.archivedSessionIds)) &&
+          _setArchived(registry.archivedSessionIds);
+      // A baseline can arrive after session/list, even with an unchanged
+      // archive set, or before it, when only the previous disk rows are known.
+      unawaited(_persistSessionViews(r, registry: registry));
+      if (previous != null && changed && state.hasValue && !state.isLoading) state = AsyncData(_visible());
     }
 
-    final archivedProvider = workspacesProvider.select((w) => w.ready ? w.archivedSessionIds : null);
-    syncArchived(r.read(archivedProvider), emit: false);
-    r.listen<List<String>?>(archivedProvider, (_, next) => syncArchived(next, emit: true));
+    syncRegistry(r.read(workspacesProvider), null);
+    r.listen(workspacesProvider, (previous, next) => syncRegistry(next, previous));
+    r.listen(workspacePrefsProvider.select((prefs) => prefs.selected), (_, _) {
+      if (_confirmedRead) unawaited(_persistSessionViews(r));
+    });
     ref.onDispose(() {
       _debounce?.cancel();
       _titlesLanded?.cancel();
@@ -313,10 +327,24 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
         r.read(workspacesProvider).ready;
     final filter = canFilter ? view : null;
     final archived = _archived;
+    final disk = r.read(remoteDataCacheProvider);
+    final scope = r.read(remoteCacheScopeProvider);
     final List<SessionSummary> sessions;
+    SessionListSnapshot? nextSnapshot;
     _listsOut++;
     try {
-      sessions = filter == null ? await client.listSessions() : await client.listSessionsFor(filter);
+      if (filter == null) {
+        if (scope.isNotEmpty) {
+          final base = disk.enabled ? await disk.readSessionSnapshot(scope) : null;
+          if (!r.mounted || seq != _loadSeq) return const [];
+          nextSnapshot = await client.syncSessionList(base: base);
+          sessions = nextSnapshot.rows;
+        } else {
+          sessions = await client.listSessions();
+        }
+      } else {
+        sessions = await client.listSessionsFor(filter);
+      }
     } finally {
       if (r.mounted) _listsOut--;
     }
@@ -333,14 +361,72 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
         final cache = r.read(readListCacheProvider);
         cache.stamp(_all, identity, client);
         _origin = cache.origin(_all);
+        _confirmedRead = true;
         _readTitles(r, client);
-        final host = _host;
-        if (host != null && identity != null && identity == r.read(readListIdentityProvider)) {
-          unawaited(r.read(remoteDataCacheProvider).writeSessions(r.read(remoteCacheScopeProvider), _visible()));
+        if (scope == r.read(remoteCacheScopeProvider) &&
+            identity != null &&
+            identity == r.read(readListIdentityProvider)) {
+          if (nextSnapshot != null) {
+            unawaited(disk.writeSessionSnapshot(scope, nextSnapshot));
+          }
+          unawaited(_persistSessionViews(r));
         }
       }
     }
     return _visible();
+  }
+
+  bool _setArchived(Iterable<String> ids) {
+    final next = ids.toSet();
+    if (next.length == _archived.length && _archived.containsAll(next)) return false;
+    _archived = next;
+    return true;
+  }
+
+  Future<void> _persistSessionViews(Ref r, {WorkspacesState? registry}) async {
+    final scope = r.read(remoteCacheScopeProvider);
+    final disk = r.read(remoteDataCacheProvider);
+    if (scope.isEmpty || !disk.enabled || _host != r.read(activeHostProvider)) return;
+    final connection = r.read(readListLiveConnectionProvider);
+    final identity = r.read(readListIdentityProvider);
+    if (connection == null || identity == null) return;
+    final WorkspacesState confirmed = registry ?? r.read(workspacesProvider);
+    if (!confirmed.ready || !r.read(readListCacheProvider).current(confirmed, identity, connection.client)) return;
+    final versions = {
+      for (final workspace in confirmed.workspaces)
+        if (readWorkspaceVersion(workspace) case final version?) workspace.workspaceId: version,
+    };
+    final origin = _origin;
+    if (!_confirmedRead || origin?.identity != identity || !identical(origin?.client, connection.client)) {
+      await disk.reconcileSessionViews(scope, _archived, versions);
+      return;
+    }
+    // The undo window affects only the live drawer. Saving it would turn an
+    // optimistic hide into a permanent omission after killing the process.
+    final rows = _visibleRows(hidePendingArchives: false);
+    final prefs = r.read(workspacePrefsProvider);
+    final byWorkspace = {for (final workspace in confirmed.workspaces) workspace.workspaceId: workspace};
+    final ordered = {if (prefs.selected case final id?) id, ...prefs.pinned, ...byWorkspace.keys};
+    final views = <String, RemoteSessionView>{};
+    for (final id in ordered) {
+      final workspace = byWorkspace[id];
+      if (workspace == null) continue;
+      final version = versions[id];
+      if (version == null) continue;
+      // Only explicit membership is durable; the live cwd heuristic remains
+      // useful for newly created sessions the workspace index hasn't seen yet.
+      final members = workspace.sessionIds.toSet();
+      views[id] = RemoteSessionView(
+        sessions: [
+          for (final row in rows)
+            if (members.contains(row.sessionId)) row,
+        ],
+        workspaceVersion: version,
+        label: workspace.title.trim().isNotEmpty ? workspace.title.trim() : workspaceTitle(workspace),
+      );
+      if (views.length == RemoteDataCache.maxWorkspaceViews) break;
+    }
+    await disk.writeSessionViews(scope, rows, views);
   }
 
   Iterable<SessionSummary> _mergePartition(List<SessionSummary> incoming, SessionArchiveFilter filter) {
@@ -398,31 +484,32 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     if (_deleted.contains(row.sessionId)) return true;
     final at = _all.indexWhere((s) => s.sessionId == row.sessionId);
     _all = at < 0 ? [..._all, row] : (List.of(_all)..[at] = row);
+    if (event is SessionAddedEvent) unawaited(_persistSessionViews(ref));
     state = AsyncData(_visible());
     return true;
   }
 
-  List<SessionSummary> _visible() {
-    final pendingIds = {for (final pending in _archives) ...pending.ids};
+  List<SessionSummary> _visible() => ref.read(readListCacheProvider).derive(_visibleRows(), _origin);
+
+  List<SessionSummary> _visibleRows({bool hidePendingArchives = true}) {
+    final pendingIds = {
+      if (hidePendingArchives)
+        for (final pending in _archives) ...pending.ids,
+    };
     // Her conversation lives in 伙伴小屋, not the drawer.
     final companion = ref.read(companionSessionFilterProvider);
     final host = ref.read(activeHostProvider);
-    return ref
-        .read(readListCacheProvider)
-        .derive(
-          _rows()
-              .where(
-                (s) =>
-                    !s.blank &&
-                    !s.isSubagent &&
-                    !_archived.contains(s.sessionId) &&
-                    !pendingIds.contains(s.sessionId) &&
-                    !companion(host, s.sessionId),
-              )
-              .toList()
-            ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)),
-          _origin,
-        );
+    return _rows()
+        .where(
+          (s) =>
+              !s.blank &&
+              !s.isSubagent &&
+              !_archived.contains(s.sessionId) &&
+              !pendingIds.contains(s.sessionId) &&
+              !companion(host, s.sessionId),
+        )
+        .toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   }
 
   /// The last `session/list`, with the titles read since ([_readTitles]).
@@ -574,7 +661,10 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     _titlesLanded ??= Timer(Duration.zero, () {
       _titlesLanded = null;
       if (!r.mounted) return;
-      if (state.hasValue && !state.isLoading) state = AsyncData(_visible());
+      if (state.hasValue && !state.isLoading) {
+        unawaited(_persistSessionViews(r));
+        state = AsyncData(_visible());
+      }
     });
   }
 
@@ -835,7 +925,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
           }
           final result = await conn.client.archiveSession(id, stopActivity: true);
           archived.add(id);
-          if (pending.owned) _archived = result.toSet();
+          if (pending.owned) _setArchived(result);
         } catch (_) {
           failed.add(id);
         }
@@ -844,6 +934,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
       if (pending.owned) {
         if (restoreSelection != null && failed.contains(restoreSelection)) restoreCurrent();
         _showArchiveRows();
+        if (archived.isNotEmpty) await _persistSessionViews(ref);
         unawaited(refresh());
       }
       if (!pending._done.isCompleted) {
@@ -929,16 +1020,28 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     if (_deleting.contains(sessionId) || _deleted.contains(sessionId)) {
       throw const DshClosedException('session is being deleted');
     }
-    final conn = ref.read(activeConnectionProvider).value;
-    if (conn == null || !conn.hasDsh) throw const DshClosedException('not connected');
-    await conn.client.archiveSession(sessionId, stopActivity: true);
-    await refresh();
+    await _changeArchived(sessionId, archive: true);
   }
 
-  Future<void> unarchive(String sessionId) async {
-    final conn = ref.read(activeConnectionProvider).value;
+  Future<void> unarchive(String sessionId) => _changeArchived(sessionId, archive: false);
+
+  Future<void> _changeArchived(String sessionId, {required bool archive}) async {
+    final r = ref;
+    final conn = r.read(activeConnectionProvider).value;
     if (conn == null || !conn.hasDsh) throw const DshClosedException('not connected');
-    await conn.client.unarchiveSession(sessionId);
+    final identity = r.read(readListIdentityProvider);
+    final result = archive
+        ? await conn.client.archiveSession(sessionId, stopActivity: true)
+        : await conn.client.unarchiveSession(sessionId);
+    bool current() =>
+        r.mounted &&
+        identical(r.read(activeConnectionProvider).value, conn) &&
+        r.read(readListIdentityProvider) == identity;
+    if (!current()) return;
+    _setArchived(result);
+    _showArchiveRows();
+    await _persistSessionViews(r);
+    if (!current()) return;
     await refresh();
   }
 

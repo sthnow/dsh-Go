@@ -4,9 +4,24 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../launch/custom_launch.dart';
+import '../launch/launch_animation_preference.dart';
 import '../launch/launch_import.dart';
 
 final launchImportProvider = Provider<LaunchImport>((ref) => LaunchImport());
+
+final launchAnimationEnabledProvider = AsyncNotifierProvider<LaunchAnimationController, bool>(
+  LaunchAnimationController.new,
+);
+
+class LaunchAnimationController extends AsyncNotifier<bool> {
+  @override
+  Future<bool> build() => LaunchAnimationPreference.load();
+
+  Future<void> setEnabled(bool enabled) async {
+    if (!await LaunchAnimationPreference.save(enabled)) throw StateError('Launch animation preference was not saved');
+    if (ref.mounted) state = AsyncData(enabled);
+  }
+}
 
 /// The stored custom launch screen (null: none chosen yet).
 final customLaunchProvider = AsyncNotifierProvider<CustomLaunchController, CustomLaunch?>(CustomLaunchController.new);

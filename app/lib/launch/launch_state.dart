@@ -28,6 +28,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'custom_launch.dart';
+import 'launch_animation_preference.dart';
 import 'launch_media.dart';
 import 'startup_trace.dart';
 
@@ -281,10 +282,16 @@ class LaunchController extends ChangeNotifier {
   @visibleForTesting
   static void resetGaveUp() => _gaveUp = false;
 
-  /// main(): asks the native side what the launch window shows. Null when there's no launch
-  /// screen this time (no native side, a warm start).
+  /// main(): asks the native side what the launch window shows. Null when disabled,
+  /// when there is no native side, or on a warm start.
   static Future<LaunchController?> begin({LaunchChannel channel = const LaunchChannel(), Size? screen}) async {
     try {
+      if (!await LaunchAnimationPreference.load()) {
+        // Keep the OS splash, but release the custom handover so the first app
+        // frame is uncovered without decoding the icon or opening launch media.
+        unawaited(channel.done());
+        return null;
+      }
       final customFuture = CustomLaunch.load().catchError((Object _) => null);
       unawaited(customFuture);
       final snapshot = await LaunchSnapshot.fromMap(await channel.begin());

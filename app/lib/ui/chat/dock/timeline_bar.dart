@@ -130,14 +130,6 @@ class TimelineBar extends StatelessWidget {
   }
 }
 
-/// A whole percent: under 1% of real work still reads 1, and only a finished
-/// plan reads 100 (the plugin caps unfinished work below it).
-int timelinePercent(double progress) {
-  if (progress >= 1) return 100;
-  if (progress <= 0) return 0;
-  return (progress * 100).floor().clamp(1, 99);
-}
-
 /// 「42%」 whose digits roll to each new value; the sign is set smaller.
 class TimelinePercent extends StatelessWidget {
   const TimelinePercent({super.key, required this.progress, this.style, this.signScale = 1});

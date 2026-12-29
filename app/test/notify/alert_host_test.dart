@@ -2,9 +2,11 @@
 // and the "is the chat on screen" signal (lib/ui/notify/chat_alert_host.dart).
 
 import 'package:dsh_app/runtime/runtime_state.dart';
+import 'package:dsh_app/state/android_features.dart';
 import 'package:dsh_app/state/bots_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/live_results.dart';
 import 'package:dsh_app/state/notify_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/settings_state.dart';
@@ -64,6 +66,7 @@ void main() {
     NotifySystemStatus? system,
     Widget? page,
     bool drawer = false,
+    String? os,
   }) async {
     if (system != null) channel.system = system;
     final conn = fakeHostConnection();
@@ -89,6 +92,7 @@ void main() {
                 ),
               ),
         overrides: [
+          if (os != null) operatingSystemProvider.overrideWithValue(os),
           localRuntimeProvider.overrideWith(StaticRuntime.new),
           settingsProvider.overrideWith(() => shell.FakeSettings(const AppSettings(loaded: true))),
           sessionsProvider.overrideWith(_Sessions.new),
@@ -131,6 +135,29 @@ void main() {
     expect(find.text('设置页'), findsNothing);
     expect(container.read(currentSessionProvider), 's2');
     expect(container.read(activeHostProvider), HostRef.local);
+  });
+
+  testWidgets('Android retains a result on inactive and clears only on actual resume', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final c = await pumpHome(tester, os: 'android');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    source.outcomes['s2'] = outcome(10, 'completed');
+    source.emit(const SessionStatusEvent('s2', true));
+    source.emit(const SessionStatusEvent('s2', false));
+    await tester.pump();
+    final result = c.read(androidLiveResultProvider);
+    expect(result?.target.sessionId, 's2');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(c.read(androidLiveResultProvider), same(result));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(c.read(androidLiveResultProvider), isNull);
+    expect(channel.shown.single.sessionId, 's2', reason: 'ordinary notifications are unchanged');
   });
 
   testWidgets('the banner shows over a pushed page and opens its conversation', (tester) async {

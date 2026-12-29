@@ -18082,8 +18082,13 @@ class L10nEn extends L10n {
   String get launchPreview => 'Preview';
 
   @override
-  String get launchFooter =>
-      'Pictures and animations up to 8 MB, videos up to 30 MB. Plays through once on a cold start; tap to skip.';
+  String get launchAnimationEnabled => 'Play launch animation';
+
+  @override
+  String get launchAnimationHint => 'Turn off to skip the in-app launch screen next time.';
+
+  @override
+  String get launchFooter => 'Pictures and animations up to 8 MB, videos up to 30 MB. Tap during playback to skip.';
 
   @override
   String get launchChanged => 'Launch screen changed';
@@ -18399,6 +18404,13 @@ class L10nEn extends L10n {
 
   @override
   String get liveSettingsSwitch => 'Show live activity';
+
+  @override
+  String get liveLockScreenTitle => 'Show chat names on the lock screen';
+
+  @override
+  String get liveLockScreenTitleHint =>
+      'Live activities only, subject to system privacy settings. Steps, messages and actions stay hidden while locked.';
 
   @override
   String get liveSettingsSubtitle =>
@@ -25603,6 +25615,16 @@ class L10nEn extends L10n {
 
   @override
   String get readListFailed => 'Not updated · previous results';
+
+  @override
+  String get remoteCacheData => 'Store remote data locally';
+
+  @override
+  String get remoteCacheDataHint =>
+      'Keep session lists, recent messages and images on this device. Compatible plugins can send changes only. Turning this off deletes local copies.';
+
+  @override
+  String get searchKwRemoteCacheData => 'cache offline incremental sync images bandwidth';
 
   @override
   String get remoteDshMode => 'Instance management';
