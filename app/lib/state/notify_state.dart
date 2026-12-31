@@ -24,6 +24,7 @@ import 'live_results.dart';
 import 'phone_turn_end.dart';
 import 'phone_state.dart' show phoneChannelProvider;
 import 'sessions_state.dart';
+import 'session_list_reads.dart';
 
 export '../notify/chat_alerts.dart';
 export '../notify/notify_channel.dart';
@@ -224,7 +225,12 @@ final viewedChatProvider = Provider<ChatTarget?>((ref) {
 /// Where a connected host's alerts come from (tests swap in a fake).
 final alertSourceFactoryProvider = Provider<AlertSource Function(HostConnection connection)>(
   (ref) =>
-      (connection) => DshAlertSource(connection.client),
+      (connection) => DshAlertSource(
+        connection.client,
+        readList: connection.isLocal
+            ? null
+            : () => ref.read(sessionListReadsProvider).rows(connection.client, ListConsumer.alerts),
+      ),
 );
 
 /// How long a request waits before alerting, and how long after a reconnect

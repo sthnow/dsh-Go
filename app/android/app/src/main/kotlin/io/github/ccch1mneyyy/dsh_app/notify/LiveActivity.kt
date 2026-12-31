@@ -845,7 +845,7 @@ object LiveActivity {
         val max = progress?.max ?: 1
         val value = progress?.value ?: 0
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-            builder.setShortCriticalText(view.shortStatus)
+            builder.setShortCriticalText(view.shortCriticalText)
             if (view.hasBar && !(view.pausedBar && view.showActions)) {
                 builder.setStyle(Notification.ProgressStyle()
                     .setProgressSegments(listOf(Notification.ProgressStyle.Segment(max).setColor(color)))

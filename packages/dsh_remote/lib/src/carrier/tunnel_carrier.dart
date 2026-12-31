@@ -9,9 +9,11 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show gzip;
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:dsh_client/dsh_client.dart';
 
 import '../channel/rpc_client.dart';
@@ -20,6 +22,7 @@ import '../transport/transport.dart';
 import '../util/bytes.dart';
 
 part 'remote_endpoints.dart';
+part 'projection_wire.dart';
 part 'workspace_download.dart';
 
 /// Omit binary results from diagnostics, including base64 on older Hosts.
@@ -86,6 +89,8 @@ class RemoteHostSession {
   /// `harness.remote.transfer.v1`, `remote.history.compact.v1`,
   /// `harness.terminal.v1`, `dshgo.agents-only.v1`, ...).
   final List<String> capabilities;
+  final _projections = _ProjectionWire();
+  final _restore = _RestorePriority();
   final Object? workspaceTypes;
 
   /// Fresh authorized descriptor for this connection, never a cached listing.
@@ -151,6 +156,15 @@ class RemoteTunnelCarrier extends DshCarrier
        _tracer = tracer;
 
   final String hostId;
+  void Function(String stage, Map<String, Object?> fields)? syncProbe;
+  int _diagnosticRequest = 0;
+
+  /// Only a selected remote conversation can reserve the initial receive window.
+  void prioritizeRestore() => _session?._restore.start(syncProbe);
+  Future<void>? get pendingRestore => _session?._restore.pending;
+  void restoreFollowing() => _session?._restore.following();
+  void restoreFinished() => _session?._restore.release('snapshot');
+  void abandonRestore() => _session?._restore.release('abandoned');
   final RemoteSessionOpener _open;
 
   /// Ordinary unary deadline. Speech recognition has its own budget.
@@ -336,6 +350,7 @@ class RemoteTunnelCarrier extends DshCarrier
       throw const DshClosedException('remote carrier closed');
     }
     _session = session;
+    unawaited(session.rpc.done.then((_) => session._restore.release('closed')));
     _negotiatedCompactHistory = session.compactHistory;
     _lastFailure = null;
     _lastCapabilities = session.capabilities;
@@ -453,7 +468,25 @@ class RemoteTunnelCarrier extends DshCarrier
     final clock = speech && timeout != null ? (Stopwatch()..start()) : null;
     final session = await _ensureSession();
     endpoint = _hostEndpoint(endpoint, session.harnessVersion);
+    final deferred = session._restore.waitFor(endpoint);
+    if (deferred != null) {
+      await deferred;
+      if (_closed || !identical(_session, session) || session.isClosed) {
+        throw const DshClosedException('Startup connection changed');
+      }
+    }
+    final tracked = syncProbe != null && _startupEndpoints.contains(endpoint);
+    final timing = tracked ? (Stopwatch()..start()) : null;
+    final trace = tracked ? ++_diagnosticRequest : null;
+    if (tracked) syncProbe?.call('rpc_start', {'endpoint': endpoint, 'request': trace});
     final request = _request(endpoint, args);
+    final seed = endpoint == 'session/projections' && session.capabilities.contains(_projectionCapability);
+    if (seed) {
+      request['payload'] = {
+        'args': args,
+        'projectionV1': const {'gzip': true},
+      };
+    }
     if (archivedFilter != null && session.capabilities.contains(SessionArchiveFilter.capability)) {
       request['archivedFilter'] = archivedFilter.name;
     }
@@ -485,6 +518,18 @@ class RemoteTunnelCarrier extends DshCarrier
           final budget = clock != null
               ? _remaining(timeout!, clock)
               : timeout ?? (speech ? _speechTimeout : callTimeout);
+          if (timing != null) {
+            session.rpc.measureReply(
+              request,
+              (bytes, decodeUs) => syncProbe?.call('rpc_received', {
+                'endpoint': endpoint,
+                'request': trace,
+                'bytes': bytes,
+                'decodeUs': decodeUs,
+                'durationMs': timing.elapsedMilliseconds,
+              }),
+            );
+          }
           response = await session.rpc.call('harness.remote.call', request, timeout: budget);
         } on RemoteRpcException catch (error) {
           if (!error.isLocal && _dispatchRefusals.contains(error.code)) {
@@ -496,7 +541,13 @@ class RemoteTunnelCarrier extends DshCarrier
               !_canReplay(endpoint, args)) {
             rethrow;
           }
-          final replayRequest = listSync ? _request(endpoint, args) : request;
+          // RESPONSE_TOO_LARGE means the first dispatch already ran. Replay
+          // only the read-only request through transfer, but preserve the
+          // listSync marker so a large list cannot silently become an
+          // unversioned full read during replay.
+          final replayRequest = listSync
+              ? (_request(endpoint, args)..['listSync'] = {'revision': ?listSyncRevision})
+              : request;
           final replayBytes = encoded ?? utf8.encode(jsonEncode(replayRequest));
           response = await _callTransferred(session, endpoint, replayBytes, timeout);
         }
@@ -505,6 +556,16 @@ class RemoteTunnelCarrier extends DshCarrier
       final result = _foldRpcFailure(endpoint, error);
       _tracer?.call(DshTraceEntry('in', 'rpc', {'endpoint': endpoint, 'error': error.code}));
       return result;
+    }
+    if (seed) {
+      if (!identical(_session, session) || session.isClosed) {
+        throw const DshClosedException('Projection connection changed');
+      }
+      final body = asMap(response);
+      final id = asString(asMap(args['request'])?['sessionId']);
+      if (id != null && body?['ok'] == true && body?['value'] != null) {
+        response = {...body!, 'value': session._projections.single(id, body['value'], syncProbe)};
+      }
     }
     final result = _parseResult(endpoint, response);
     if (endpoint == 'fileUploads/upload' && result is RpcOk) {
@@ -865,6 +926,9 @@ class _TunnelLink implements DshMuxLink {
   final RemoteTunnelCarrier _carrier;
   final RemoteHostSession _session;
   final Set<String> _streams = {};
+  final _openings = <String, _Opening>{};
+  final _initialFrames = <String, ({String label, Stopwatch clock, int request})>{};
+  final _deferred = <String>{};
   final Map<String, Future<void>> _pendingFrames = {};
   StreamSubscription<RemoteEvent>? _events;
   DshMuxFrameHandler? _onFrame;
@@ -906,21 +970,25 @@ class _TunnelLink implements DshMuxLink {
     if (_closed || streamId == null || !_streams.contains(streamId)) return;
     // Preserve frame/close ordering within one stream without blocking other
     // streams while a large history item is downloaded.
-    final pending = (_pendingFrames[streamId] ?? Future<void>.value()).then((_) => _onEvent(event)).catchError((
-      Object error,
-    ) {
-      if (_closed || !_streams.remove(streamId)) return;
-      _closeRemote(streamId);
-      _emit({
-        'type': 'error',
-        'streamId': streamId,
-        'error': {
-          'code': error is RemoteRpcException ? error.code : 'INVALID_MESSAGE',
-          'message': 'Remote stream transfer failed: $error',
-          'details': const <String, Object?>{},
-        },
-      });
-    });
+    final arrivedUs = _initialFrames[streamId]?.clock.elapsedMicroseconds;
+    final pending = (_pendingFrames[streamId] ?? Future<void>.value())
+        .then((_) => _onEvent(event, arrivedUs))
+        .catchError((Object error) {
+          if (_closed || !_streams.remove(streamId)) return;
+          _initialFrames.remove(streamId);
+          _closeRemote(streamId);
+          _emit({
+            'type': 'error',
+            'streamId': streamId,
+            'error': {
+              'code': error is RemoteRpcException ? error.code : 'INVALID_MESSAGE',
+              'message': error is RemoteRpcException
+                  ? 'Remote stream transfer failed: ${error.code}'
+                  : 'Invalid remote frame',
+              'details': const <String, Object?>{},
+            },
+          });
+        });
     _pendingFrames[streamId] = pending;
     unawaited(
       pending.then((_) {
@@ -993,7 +1061,7 @@ class _TunnelLink implements DshMuxLink {
     }
   }
 
-  Future<void> _onEvent(RemoteEvent event) async {
+  Future<void> _onEvent(RemoteEvent event, int? arrivedUs) async {
     if (_closed) return;
     final data = asMap(event.data);
     final streamId = asString(data?['streamId']);
@@ -1003,8 +1071,30 @@ class _TunnelLink implements DshMuxLink {
         if (data!['hasValue'] != true) return;
         final frame = data.containsKey('transfer') ? await _readFrame(streamId, data) : data;
         if (_closed || !_streams.contains(streamId)) return;
-        _emit({'type': 'item', 'streamId': streamId, 'value': frame['value']});
+        final first = _initialFrames.remove(streamId);
+        if (first != null) {
+          _carrier.syncProbe?.call('stream_received', {
+            'endpoint': first.label,
+            'request': first.request,
+            'durationMs': first.clock.elapsedMilliseconds,
+            'arrivalUs': arrivedUs,
+            'bytes': event.encodedBytes,
+            'decodeUs': event.decodeUs,
+            'chunked': data.containsKey('transfer'),
+            if (event.inboundTiming case final inbound?) ...{
+              'fragments': inbound.fragments,
+              'assemblyUs': inbound.assemblyUs,
+            },
+          });
+        }
+        final opening = _openings.remove(streamId);
+        final value = opening == null
+            ? frame['value']
+            : _session._projections.restore(opening, frame['value'], _carrier.syncProbe);
+        _emit({'type': 'item', 'streamId': streamId, 'value': value});
       case 'harness.remote.stream.closed':
+        _initialFrames.remove(streamId);
+        _openings.remove(streamId);
         _streams.remove(streamId);
         switch (data!['reason']) {
           case 'failed':
@@ -1045,8 +1135,33 @@ class _TunnelLink implements DshMuxLink {
       );
       return;
     }
+    final gate = _session._restore.waitFor(endpoint);
+    if (gate != null) {
+      _deferred.add(streamId);
+      unawaited(
+        gate.then((_) {
+          if (_deferred.remove(streamId) && !_closed && !_session.isClosed) open(streamId, endpoint, payload);
+        }),
+      );
+      return;
+    }
     _streams.add(streamId);
     endpoint = _hostEndpoint(endpoint, _session.harnessVersion);
+    ({String label, Stopwatch clock, int request})? openingTrace;
+    if (_carrier.syncProbe != null && (endpoint == 'session/control' || endpoint == 'session/follow')) {
+      final label = asMap(asMap(payload['args'])?['request'])?['activate'] == true ? 'activation' : endpoint;
+      _rpc.channel.measureInbound = true;
+      openingTrace = (label: label, clock: Stopwatch()..start(), request: ++_carrier._diagnosticRequest);
+      _initialFrames[streamId] = openingTrace;
+      _carrier.syncProbe?.call('stream_start', {'endpoint': label, 'request': openingTrace.request});
+    }
+    if (_session.capabilities.contains(_projectionCapability)) {
+      final opening = _session._projections.opening(endpoint, payload);
+      if (opening != null) {
+        _openings[streamId] = opening;
+        payload = {...payload, 'projectionV1': opening.options};
+      }
+    }
     _rpc
         .call('harness.remote.stream.open', {
           'streamId': streamId,
@@ -1055,7 +1170,15 @@ class _TunnelLink implements DshMuxLink {
           if (_session.supportsStreamTransfer) 'transferFrames': true,
         }, timeout: _carrier.streamControlTimeout)
         .then(
-          (_) {},
+          (_) {
+            if (_closed || !_streams.contains(streamId) || openingTrace == null) return;
+            final trace = openingTrace;
+            _carrier.syncProbe?.call('stream_open_ack', {
+              'endpoint': trace.label,
+              'request': trace.request,
+              'durationMs': trace.clock.elapsedMilliseconds,
+            });
+          },
           onError: (Object error) {
             if (!_streams.remove(streamId)) return;
             if (error is RemoteRpcException && error.isTransportClosed) {
@@ -1085,6 +1208,8 @@ class _TunnelLink implements DshMuxLink {
   }
 
   void _closeRemote(String streamId) {
+    _initialFrames.remove(streamId);
+    _openings.remove(streamId);
     if (_rpc.isClosed) return;
     _rpc
         .call('harness.remote.stream.close', {'streamId': streamId}, timeout: _carrier.streamControlTimeout)
@@ -1093,6 +1218,7 @@ class _TunnelLink implements DshMuxLink {
 
   @override
   void cancel(String streamId) {
+    _deferred.remove(streamId);
     if (!_streams.remove(streamId)) return;
     _closeRemote(streamId);
   }

@@ -169,6 +169,32 @@ void main() {
     await expectLater(client.rpc.call('bad endpoint'), throwsArgumentError);
   });
 
+  test('session list delta support follows the carrier capability negotiation', () async {
+    final legacy = await DshClient.connectCarrier(_MemoryCarrier(), muxOptions: fastMux);
+    addTearDown(legacy.close);
+    expect(legacy.supportsSessionListDelta, isFalse);
+
+    final versioned = await DshClient.connectCarrier(_SessionListSyncCarrier(), muxOptions: fastMux);
+    addTearDown(versioned.close);
+    expect(versioned.supportsSessionListDelta, isTrue);
+  });
+
+  test('legacy session list ignores a local delta base and uses the full list', () async {
+    final carrier = _MemoryCarrier();
+    carrier.handlers['session/list'] = (_) => const RpcOk({
+      'items': [
+        {'sessionId': 'legacy', 'updatedAt': 1},
+      ],
+    });
+    final client = await DshClient.connectCarrier(carrier, muxOptions: fastMux);
+    addTearDown(client.close);
+    final snapshot = await client.syncSessionList(
+      base: SessionListSnapshot(rows: const [], revision: '11111111-1111-4111-8111-111111111111'),
+    );
+    expect(snapshot.rows.single.sessionId, 'legacy');
+    expect(carrier.calls.map((call) => call.$1), ['session/list']);
+  });
+
   test('session list sync applies an ordered delta and carries the next revision', () async {
     final carrier = _SessionListSyncCarrier();
     final client = await DshClient.connectCarrier(carrier, muxOptions: fastMux);

@@ -35,6 +35,7 @@ internal data class LivePresentation(
     val indeterminate: Boolean = false,
     val showActions: Boolean = false,
     val pausedBar: Boolean = false,
+    val shortCriticalText: String = shortStatus,
 ) {
     val hasBar: Boolean get() = progress != null || indeterminate || pausedBar
 
@@ -44,7 +45,6 @@ internal data class LivePresentation(
             processing: String? = null, progressLine: String? = null,
             showLockedTitle: Boolean = false, unlockHint: String? = null,
         ): LivePresentation {
-            // Same short text as before; the expanded line has room for the full state label.
             val working = c.kind == LiveContent.Kind.RUNNING && c.mood == "working"
             val short = if (working) workingLabel else c.chipWords ?: AppStrings.APP_NAME
             val status = if (working) workingLabel else c.chip ?: short
@@ -56,6 +56,14 @@ internal data class LivePresentation(
 
             val measured = c.taskProgress.takeUnless { c.ending }
             val progressText = measured?.let { progressLine ?: it.label }
+            val percent = c.compactPercent(locked)
+            // Android's collapsed Live Update has one short text slot beside
+            // the app icon. Keep the percentage first so it sits immediately
+            // to the icon; retain the short state when both fit. HyperOS's
+            // protocol-3 template splits the same values into left (icon + %)
+            // and right (state) areas separately.
+            val critical = if (percent == null) short
+                else if (percent.length + short.length < 7) "$percent$short" else percent
             val waiting = c.kind == LiveContent.Kind.WAITING
             val title = if (!locked || showLockedTitle) c.title.compactLiveLine().ifEmpty { AppStrings.APP_NAME }
                 else AppStrings.APP_NAME
@@ -71,6 +79,7 @@ internal data class LivePresentation(
                 title = title,
                 body = body,
                 shortStatus = short,
+                shortCriticalText = critical,
                 progress = measured.takeIf { waiting },
                 indeterminate = c.kind == LiveContent.Kind.RUNNING,
                 showActions = !locked && !c.ending,

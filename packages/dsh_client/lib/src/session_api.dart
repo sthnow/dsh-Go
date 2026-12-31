@@ -343,6 +343,13 @@ class DshClient {
   /// Whether the carrier allows [endpoint], not whether the Host exports it.
   bool supportsEndpoint(String endpoint) => carrier.allowsEndpoint(endpoint);
 
+  /// Whether [syncSessionList] can apply a versioned local baseline. Older
+  /// Hosts still use the full `session/list` path and do not need a snapshot
+  /// read from the caller.
+  bool get supportsSessionListDelta =>
+      carrier is SessionListSyncCarrier &&
+      carrier.peerCapabilities?.contains(SessionListSyncCarrier.capability) == true;
+
   /// Receipt staging or the current connection's workspace upload protocol.
   bool get supportsFileUpload => supportsEndpoint('fileUploads/upload') || supportsWorkspaceUpload;
 
@@ -412,11 +419,10 @@ class DshClient {
       final legacy = asMap(raw);
       final legacyItems = legacy != null && legacy.length == 1 ? asList(legacy['items']) : null;
       if (legacyItems != null) {
-        // A versioned request that lost its marker is not an authoritative
-        // replacement for an existing baseline: older Hosts may have applied
-        // their compatibility row cap. Preserve the current display by
-        // surfacing a failure; the caller keeps its last successful state.
-        if (base != null) throw const DshProtocolException('Host returned an unversioned session list');
+        // A versioned request that lost its marker cannot be applied to an
+        // existing baseline. Re-read the canonical list once instead of
+        // exposing an unversioned response as a valid delta result.
+        if (base != null) return SessionListSnapshot(rows: await _strictSessionRows());
         final rows = legacyItems.map(SessionSummary.fromJson).toList(growable: false);
         _ensureUniqueSessionIds(rows);
         return SessionListSnapshot(rows: rows);

@@ -34,6 +34,7 @@ import 'app_error_log.dart';
 import 'redact.dart';
 import 'system_ime_diagnostics.dart';
 import 'system_ime_evidence.dart';
+import 'sync_diagnostics.dart';
 import 'zip_writer.dart';
 
 /// Most engine log lines a bundle carries (the native in-memory log's size).
@@ -54,6 +55,7 @@ class DiagnosticsSnapshot {
     this.failureLog = const [],
     this.appErrors = const [],
     this.systemIme,
+    this.syncDiagnostics = const [],
   });
 
   final DateTime at;
@@ -75,6 +77,7 @@ class DiagnosticsSnapshot {
 
   /// Only a deliberate manual publication/export includes retained opt-in evidence.
   final SystemImeEvidence? systemIme;
+  final List<Map<String, Object?>> syncDiagnostics;
 }
 
 abstract final class DiagnosticsBundle {
@@ -189,6 +192,7 @@ abstract final class DiagnosticsBundle {
       if (s.engineLog.isNotEmpty) text('engine.log', log(s.engineLog)),
       if (s.failureLog.isNotEmpty) text('failure.log', log(s.failureLog)),
       if (s.appErrors.isNotEmpty) jsonFile('app-errors.json', s.appErrors.map((error) => error.toJson()).toList()),
+      if (s.syncDiagnostics.isNotEmpty) jsonFile('sync-diagnostics.json', {'entries': s.syncDiagnostics}),
     ];
   }
 
@@ -240,6 +244,7 @@ Future<DiagnosticsSnapshot> collectDiagnostics(Ref ref, DateTime at, {bool inclu
     engineLog: engineLog,
     failureLog: failureLog,
     appErrors: appErrorLog.snapshot(),
+    syncDiagnostics: ref.read(syncDiagnosticsProvider).entries,
     systemIme: systemIme?.evidence,
   );
 }

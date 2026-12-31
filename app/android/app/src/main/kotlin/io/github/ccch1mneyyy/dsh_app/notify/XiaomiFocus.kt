@@ -150,17 +150,21 @@ object XiaomiFocus {
         locked: Boolean,
     ): Map<String, Any?> {
         val pic = mapOf("type" to 1, "pic" to PIC_ICON)
+        // HyperOS 3 reserves separate areas on either side of the camera.
+        val percent = if (protocolVersion == 3) c.compactPercent(locked) else null
         val bigIsland = LinkedHashMap<String, Any?>().apply {
             put(
                 "imageTextInfoLeft",
                 mapOf(
                     "type" to 1,
                     "picInfo" to pic,
-                    "textInfo" to mapOf("title" to word),
+                    "textInfo" to mapOf("title" to (percent ?: word)),
                 ),
             )
             if (c.badgeCount > 0) {
                 put("textInfo", mapOf("title" to "+${c.badgeCount}"))
+            } else if (percent != null) {
+                put("textInfo", mapOf("title" to word))
             }
         }
         val ticker = if (locked) {

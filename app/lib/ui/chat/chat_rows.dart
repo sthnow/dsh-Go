@@ -237,6 +237,18 @@ List<ChatRow> deriveRows({
   final rows = <ChatRow>[];
   final attached = <String>{};
   var tools = <ToolChatItem>[];
+  // Commands can come from separate transcript collections (for example an
+  // external agent's compactions and command output). Keep their insertion
+  // order in the same sequence space as the conversation instead of letting
+  // one collection fall through to the end of the list.
+  final orderedCommands = [...commands]
+    ..sort((a, b) {
+      final aSeq = a.seq;
+      final bSeq = b.seq;
+      if (aSeq == null) return bSeq == null ? 0 : 1;
+      if (bSeq == null) return -1;
+      return aSeq.compareTo(bSeq);
+    });
   var nextCommand = 0;
 
   // 当前这一片(同一轮里,上一个收尾点之后)在 rows 里的起点,还没有内容
@@ -449,8 +461,8 @@ List<ChatRow> deriveRows({
   /// 指令行:落盘的按 seq 插在 [beforeSeq] 之前,null = 剩下的全部。
   void emitCommands(int? beforeSeq) {
     var flushed = false;
-    while (nextCommand < commands.length) {
-      final command = commands[nextCommand];
+    while (nextCommand < orderedCommands.length) {
+      final command = orderedCommands[nextCommand];
       final seq = command.seq;
       if (beforeSeq != null && (seq == null || seq >= beforeSeq)) break;
       if (!flushed) {

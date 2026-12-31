@@ -79,6 +79,12 @@ data class LiveContent(
     /** A short status makes the capsule useful even when the ROM shows no timer there. */
     val chipWords: String? get() = focusChip ?: chip
 
+    internal fun compactPercent(locked: Boolean): String? {
+        if (locked || kind != Kind.RUNNING) return null
+        val progress = taskProgress ?: return null
+        return "${progress.value * 100L / progress.max}%"
+    }
+
     /** Whether an inline Stop action can be shown on this agent run. */
     val canStop: Boolean
         get() = kind == Kind.RUNNING &&

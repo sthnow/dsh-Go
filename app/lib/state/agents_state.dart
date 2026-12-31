@@ -343,7 +343,7 @@ class TeamController extends Notifier<AsyncValue<TeamSnapshot?>> {
     final ticket = ++_seedTicket;
     final readyGeneration = client.mux.lastReadyGenerationNumber;
     try {
-      final projections = await hub.projections(leadId, fresh: fresh);
+      final projections = await hub.projections(leadId, fresh: fresh, residentKey: 'agentTeam');
       if (!r.mounted || ticket != _seedTicket || client.mux.lastReadyGenerationNumber != readyGeneration) {
         return;
       }

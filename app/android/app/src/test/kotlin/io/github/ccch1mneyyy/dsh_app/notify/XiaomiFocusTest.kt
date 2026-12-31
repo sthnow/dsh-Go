@@ -60,6 +60,49 @@ class XiaomiFocusTest {
         assertEquals("修一下非常长", XiaomiFocus.shortWord(sample(chip = null, title = "修一下非常长的登录页面")))
     }
 
+    @Test fun measuredRunSplitsPercentAndStatusAroundTheCameraOnlyOnTheLargeIsland() {
+        val running = sample(chip = "思考中").copy(taskProgress = LiveTaskProgress(94, 100, isTimeline = true))
+        val v2 = parseV2(XiaomiFocus.param(running, protocolVersion = 3))
+        val island = v2["param_island"] as Map<*, *>
+        val big = island["bigIslandArea"] as Map<*, *>
+        val left = big["imageTextInfoLeft"] as Map<*, *>
+        assertEquals(XiaomiFocus.PIC_ICON, (left["picInfo"] as Map<*, *>)["pic"])
+        assertEquals("94%", (left["textInfo"] as Map<*, *>)["title"])
+        assertEquals("思考中", (big["textInfo"] as Map<*, *>)["title"])
+        assertEquals("思考中", v2["aodTitle"])
+        assertEquals("思考中 · ${running.title}", v2["ticker"])
+        assertEquals(setOf("picInfo"), (island["smallIslandArea"] as Map<*, *>).keys)
+    }
+
+    @Test fun largeIslandKeepsConcurrentBadgeWithMeasuredChecklist() {
+        val running = sample(chip = "思考中", badgeCount = 2).copy(taskProgress = LiveTaskProgress(2, 5, isTimeline = false))
+        val island = parseV2(XiaomiFocus.param(running, protocolVersion = 3))["param_island"] as Map<*, *>
+        val big = island["bigIslandArea"] as Map<*, *>
+        val left = big["imageTextInfoLeft"] as Map<*, *>
+        assertEquals("40%", (left["textInfo"] as Map<*, *>)["title"])
+        assertEquals("+2", (big["textInfo"] as Map<*, *>)["title"])
+    }
+
+    @Test fun largeIslandKeepsExistingStatusWithoutAnUnlockedMeasuredRun() {
+        val measured = sample(chip = "思考中").copy(taskProgress = LiveTaskProgress(94, 100, isTimeline = true, step = "private step"))
+        fun checkStatus(c: LiveContent, locked: Boolean = false, protocol: Int = 3) {
+            val json = XiaomiFocus.param(c, locked = locked, protocolVersion = protocol)
+            val island = parseV2(json)["param_island"] as Map<*, *>
+            val big = island["bigIslandArea"] as Map<*, *>
+            val left = big["imageTextInfoLeft"] as Map<*, *>
+            assertEquals(c.chip, (left["textInfo"] as Map<*, *>)["title"])
+            assertNull(big["textInfo"])
+            assertFalse(json.contains("private step"))
+            if (locked) assertFalse(json.contains(c.title))
+        }
+        checkStatus(measured.copy(taskProgress = null))
+        checkStatus(measured, locked = true)
+        checkStatus(measured, protocol = 2)
+        checkStatus(measured.copy(kind = LiveContent.Kind.WAITING, chip = "待确认"))
+        checkStatus(measured.copy(kind = LiveContent.Kind.DONE, chip = "完成"))
+        checkStatus(measured.copy(kind = LiveContent.Kind.PHONE, chip = "操作中"))
+    }
+
     @Test fun lockScreenRedactsTitleTextAndActions() {
         val secret = sample(
             kind = LiveContent.Kind.WAITING,

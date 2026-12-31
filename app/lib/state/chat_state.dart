@@ -5,11 +5,13 @@ import 'dart:math';
 import 'package:clock/clock.dart' show clock;
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:dsh_client/dsh_client.dart';
-import 'package:dsh_remote/dsh_remote.dart' show RemoteHostSession, RemoteRpcException, RemoteTunnelCarrier;
+import 'package:dsh_remote/dsh_remote.dart'
+    show RemoteDshClient, RemoteHostSession, RemoteRpcException, RemoteTunnelCarrier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../companion/companion_state.dart';
 import '../diagnostics/app_error_log.dart';
+import '../diagnostics/sync_diagnostics.dart';
 import '../l10n/l10n.dart';
 import '../remote/cache/remote_data_cache.dart';
 import '../usage/usage_stats.dart';
@@ -585,6 +587,7 @@ class ChatController extends Notifier<ChatState> {
   HostRef? _approvalHost;
   Object _approvalScope = Object();
   final _commands = CommandLog();
+  final _compactAnchors = <String, int>{};
   _RemoteCompaction? _compaction;
   var _localCommands = 0;
 
@@ -778,6 +781,7 @@ class ChatController extends Notifier<ChatState> {
       _seedTail(cached);
     }
     _compaction = null;
+    _compactAnchors.clear();
     _commands.removeWhere((_, command) => command is CompactNotice);
     if (client == null) {
       unawaited(_seedOfflineTail());
@@ -785,7 +789,23 @@ class ChatController extends Notifier<ChatState> {
     }
     if (client.carrier case final RemoteTunnelCarrier carrier) {
       _compaction = _RemoteCompaction(ref, carrier, sessionId, (notice) {
-        _commands[notice.id] = notice;
+        // Remote compaction is an operation, not a normal command/run pair,
+        // so it has no durable command sequence of its own. Anchor its first
+        // visible state at the current transcript cursor; otherwise the UI's
+        // null-seq fallback always appends the record to the bottom.
+        final seq = _compactAnchors.putIfAbsent(notice.id, () => _transcript.cursor);
+        final anchored = notice.seq == seq
+            ? notice
+            : CompactNotice(
+                notice.id.substring('compact-'.length),
+                notice.text ?? '',
+                seq: seq,
+                done: notice.done,
+                success: notice.success,
+                neutral: notice.neutral,
+                action: notice.action,
+              );
+        _commands[anchored.id] = anchored;
         state = state.copyWith(commands: _commandList());
       });
     }
@@ -1015,7 +1035,14 @@ class ChatController extends Notifier<ChatState> {
     bool Function() current,
     RemoteTranscriptLease lease,
   ) async {
+    final diagnostics = ref.read(syncDiagnosticsProvider);
+    final started = DateTime.now();
     final cached = await lease.read();
+    diagnostics.record('transcript_cache_read', {
+      'durationMs': DateTime.now().difference(started).inMilliseconds,
+      'hit': cached != null,
+      'cursor': cached?.cursor,
+    });
     if (!current()) return;
     if (lease.enabled && cached != null && cached.cursor >= 0) {
       _seedTail(cached);
@@ -1044,16 +1071,52 @@ class ChatController extends Notifier<ChatState> {
     final lease = _cachedTranscript!;
     final owner = _listenOwner;
     final key = _cacheHostKey;
-    final cached = _transcript.cursor < 0 ? await lease.read() : null;
-    final rows = await cache.readSessions(key);
-    if (!ref.mounted || _client != null || !identical(cache, _cache) || !identical(owner, _listenOwner)) return;
-    if (!cache.enabled || key != _cacheHostKey) return;
-    if (lease.enabled && cached != null && _transcript.cursor < 0) _seedTail(cached);
+    final diagnostics = ref.read(syncDiagnosticsProvider);
+    bool current() =>
+        ref.mounted &&
+        identical(cache, _cache) &&
+        identical(owner, _listenOwner) &&
+        cache.enabled &&
+        key == _cacheHostKey &&
+        _client == null;
+    // The transcript is independently readable. A large drawer index must
+    // not delay the first message, nor may a late title replace a live reply.
+    final titleStarted = DateTime.now();
+    final titles = cache.readSessions(key);
+    if (_transcript.cursor < 0) {
+      final started = DateTime.now();
+      final cached = await lease.read();
+      diagnostics.record('transcript_cache_read', {
+        'durationMs': DateTime.now().difference(started).inMilliseconds,
+        'hit': cached != null,
+        'cursor': cached?.cursor,
+        'offline': true,
+      });
+      if (!current()) return;
+      if (lease.enabled && cached != null && _transcript.cursor < 0) {
+        _seedTail(cached);
+        state = _retained(loading: false, offline: true);
+      }
+    }
+    final rows = await titles;
+    diagnostics.record('offline_views_read', {
+      'durationMs': DateTime.now().difference(titleStarted).inMilliseconds,
+      'hit': rows != null,
+      'offline': true,
+    });
+    if (!current()) return;
     _offlineTitle = rows?.where((row) => row.sessionId == sessionId).map((row) => row.title).nonNulls.firstOrNull;
     state = _retained(loading: false, offline: true, title: _offlineTitle);
   }
 
   void _watch(DshClient client, RunPulse pulse, bool Function() current, {int? sinceSeq}) {
+    final diagnostics = ref.read(syncDiagnosticsProvider);
+    final started = Stopwatch()..start();
+    diagnostics.record('session_follow_start', {
+      'hasSinceSeq': sinceSeq != null,
+      'sinceSeq': sinceSeq,
+      'transport': client.carrier.kind,
+    });
     _sub = client
         .watch(
           sessionId,
@@ -1084,6 +1147,11 @@ class ChatController extends Notifier<ChatState> {
               _markSyncing();
             }
             if (event is SessionSnapshotEvent) {
+              diagnostics.record('session_follow_snapshot', {
+                'durationMs': started.elapsedMilliseconds,
+                'cursor': event.cursor,
+                'resync': event.isResync,
+              });
               if (!identical(event.followEpoch, _followEpoch) || !(event.followEpoch?.isCurrent ?? true)) return;
               // Recheck at delivery, not only when watch() emitted the frame.
               // A queued old snapshot cannot adopt a newer (or null) mux.
@@ -1167,6 +1235,14 @@ class ChatController extends Notifier<ChatState> {
               _synchronized = true;
               // One publication: no ready state containing the old inbox.
               _publish(freshSnapshot: true);
+              diagnostics.record('session_snapshot_applied', {
+                'durationMs': started.elapsedMilliseconds,
+                'rows': event.events.length,
+                'controlReady': _canControl,
+              });
+              if (ref.read(currentSessionProvider) == sessionId) {
+                client.remoteCarrier?.restoreFinished();
+              }
               if (!_syncReady.isCompleted) _syncReady.complete(true);
               _activateInteraction();
             } else if (changed) {
@@ -1175,6 +1251,9 @@ class ChatController extends Notifier<ChatState> {
           },
           onError: (Object e, StackTrace stack) {
             if (!current()) return;
+            if (ref.read(currentSessionProvider) == sessionId) {
+              client.remoteCarrier?.abandonRestore();
+            }
             _watchEnded = true;
             _markSyncing();
             if (!_syncReady.isCompleted) _syncReady.complete(false);
@@ -1191,6 +1270,7 @@ class ChatController extends Notifier<ChatState> {
           },
           onDone: () {
             if (!current()) return;
+            if (ref.read(currentSessionProvider) == sessionId) client.remoteCarrier?.abandonRestore();
             _watchEnded = true;
             _markSyncing();
             if (!_syncReady.isCompleted) _syncReady.complete(false);

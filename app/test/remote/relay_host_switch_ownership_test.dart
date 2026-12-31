@@ -11,6 +11,8 @@ import 'package:dsh_app/remote/relay/relay_backend.dart';
 import 'package:dsh_app/remote/secret_store.dart' as app_secrets;
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/session_control_stream.dart';
+import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:dsh_remote/dsh_remote.dart' as remote;
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -218,6 +220,97 @@ class _Fixture {
 void main() {
   _LoopbackBinding();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  for (final resident in [true, false]) {
+    test('restore confirms the list and prioritizes follow before startup reads; resident=$resident', () async {
+      final fixture = await _Fixture.start(attach: true);
+      final container = fixture.container;
+      const id = 'session-a';
+      final key = 'relay:${fixture.hostA.id}';
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('session_by_host.$key', jsonEncode({'host': key, 'sessionId': id}));
+      final listSeen = Completer<void>();
+      final releaseList = Completer<void>();
+      addTearDown(() { if (!releaseList.isCompleted) releaseList.complete(); });
+      fixture.a.beforeUnaryResponse = (endpoint) async {
+        if (endpoint != 'session/list' || listSeen.isCompleted) return;
+        listSeen.complete();
+        await releaseList.future;
+      };
+      const values = {'asOfSeq': 7, 'values': {'title': 'resident'}};
+      fixture.a.handlers['session/projections'] = (_) => {'ok': true, 'value': values};
+      final followSeen = Completer<FakeHostStream>();
+      final controlSeen = Completer<FakeHostStream>();
+      fixture.a.onOpen = (stream) {
+        if (stream.endpoint == 'session/follow') followSeen.complete(stream);
+        if (stream.endpoint == 'session/control') {
+          stream.push({'type': 'baseline', 'value': {'projections': {if (resident) id: values}}});
+          controlSeen.complete(stream);
+        }
+      };
+      final seed = Completer<SessionProjections?>();
+      final ready = Completer<DshClient>();
+      final observation = container.listen(activeConnectionProvider, (_, next) {
+        final client = next.asData?.value?.client;
+        if (client == null || ready.isCompleted) return;
+        ready.complete(client);
+        // The real app may also watch run progress for this client.
+        final hubOwner = container.listen(sessionControlHubProvider(client), (_, _) {});
+        addTearDown(hubOwner.close);
+        final hub = hubOwner.read();
+        addTearDown(hub.subscribe(id, (_) {}));
+        seed.complete(hub.projections(id));
+      });
+      addTearDown(observation.close);
+      await fixture.select(fixture.hostA);
+      await fixture.gate.entered.future.timeout(_guard);
+      fixture.gate.release();
+      final client = await ready.future.timeout(_guard);
+      await listSeen.future.timeout(_guard);
+      // Reproduce a full list that outlasts the old three-second window.
+      // The response is still explicitly held; expiration cannot authorize it.
+      if (resident) {
+        await expectLater(
+          client.remoteCarrier!.pendingRestore!.timeout(const Duration(seconds: 4)),
+          throwsA(isA<TimeoutException>()),
+        );
+        await client.remoteCarrier!.probe().timeout(_guard);
+        expect(fixture.a.calls.where((c) => c.$1 == 'pluginManager/listBundles'), isEmpty);
+      }
+      expect(client.remoteCarrier!.pendingRestore, isNotNull);
+      expect(fixture.a.openedStreamParams.map((p) => p['endpoint']), isNot(contains('session/control')));
+      expect(fixture.a.calls.where((c) => c.$1 == 'session/projections'), isEmpty);
+      expect(container.read(warmSessionPreviewProvider)?.id, id);
+      expect(followSeen.isCompleted, isFalse);
+      releaseList.complete();
+      // The app's confirmed selection allows the data subscription. Use the
+      // SDK here, keeping the first snapshot and its release under test control.
+      final confirmed = Completer<void>();
+      final preview = container.listen(warmSessionPreviewProvider, (_, next) {
+        if (next == null && !confirmed.isCompleted) confirmed.complete();
+      });
+      addTearDown(preview.close);
+      if (container.read(warmSessionPreviewProvider) != null) await confirmed.future.timeout(_guard);
+      expect(container.read(currentSessionProvider), id);
+      final frames = client.mux.open('session/follow', const {'request': {'address': {'kind': 'session', 'sessionId': id}}}).items.toList();
+      final follow = await followSeen.future.timeout(_guard);
+      expect(controlSeen.isCompleted, isFalse);
+      expect(fixture.a.calls.where((c) => c.$1 == 'session/projections'), isEmpty);
+      follow.push(followSnapshot(id, cursor: 7));
+      follow.complete();
+      expect(await frames.timeout(_guard), hasLength(1));
+      client.remoteCarrier!.restoreFinished();
+      final control = await controlSeen.future.timeout(_guard);
+      expect((await seed.future.timeout(_guard))?.values['title'], 'resident');
+      expect(fixture.a.calls.where((c) => c.$1 == 'session/projections'), hasLength(resident ? 0 : 1));
+      expect(fixture.a.calls.where((c) => c.$1 == 'session/list'), hasLength(1));
+      expect(fixture.a.openedStreamParams.where((p) => p['endpoint'] == 'session/control'), hasLength(1));
+      control.complete();
+      // A same-channel round trip drains the streamed close before disposing
+      // the fixture, which otherwise races a close reply on the fake socket.
+      await client.remoteCarrier!.probe().timeout(_guard);
+    });
+  }
 
   test('network kicks probe a healthy data plane instead of replacing it on route changes', () async {
     final server = await FakeRemoteServer.start();

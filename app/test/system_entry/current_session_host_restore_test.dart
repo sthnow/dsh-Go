@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dsh_app/state/agent_backend_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
@@ -35,7 +36,7 @@ Future<void> _settle(ProviderContainer container) async {
 }
 
 ProviderContainer _open({List<ChatTarget?>? viewed}) {
-  final container = ProviderContainer();
+  final container = ProviderContainer(overrides: [activeConnectionProvider.overrideWithValue(const AsyncData(null))]);
   addTearDown(container.dispose);
   final sub = container.listen(viewedChatProvider, (_, next) => viewed?.add(next), fireImmediately: true);
   addTearDown(sub.close);
@@ -112,6 +113,71 @@ Future<ProviderContainer> _twoHosts(_Host a, _Host b, {List<ChatTarget?>? viewed
 }
 
 void main() {
+  test('restart offline, switch both ways and restart again without ever connecting', () async {
+    await _seed(host: _remote);
+    final first = _open();
+    await _settle(first);
+    first.read(currentSessionProvider.notifier).select('mac-chat');
+    first.read(activeHostProvider.notifier).select(_other);
+    first.read(currentSessionProvider.notifier).select('pc-chat');
+    await _settle(first);
+
+    final second = _open();
+    await _settle(second);
+    expect(second.read(currentSessionProvider), 'pc-chat');
+    second.read(activeHostProvider.notifier).select(_remote);
+    await _settle(second);
+    expect(second.read(currentSessionProvider), 'mac-chat');
+    expect(second.read(warmSessionPreviewProvider)?.id, 'mac-chat');
+    final third = _open();
+    await _settle(third);
+    expect(third.read(currentSessionProvider), 'mac-chat');
+    third.read(activeHostProvider.notifier).select(_other);
+    await _settle(third);
+    expect(third.read(currentSessionProvider), 'pc-chat');
+  });
+
+  test('restores a per-host selection written by the previous slot encoding', () async {
+    SharedPreferences.setMockInitialValues({
+      ActiveHostController.prefsKey: _remote.encode(),
+      RemoteAutoConnectController.prefsKey: true,
+      'session_by_host.${jsonEncode({'kind': _remote.kind.name, 'id': _remote.id})}': jsonEncode({
+        'host': '${_remote.kind.name}:${_remote.id}',
+        'sessionId': 'legacy-slot-session',
+        'scope': '',
+      }),
+    });
+    final next = _open();
+    await _settle(next);
+    expect(next.read(activeHostProvider), _remote);
+    expect(next.read(currentSessionProvider), 'legacy-slot-session');
+  });
+
+  test('two offline restarts and a late restore cannot replace a deliberate choice', () async {
+    await _seed(host: _remote);
+    final first = _open();
+    await _settle(first);
+    first.read(currentSessionProvider.notifier).select('old');
+    await _settle(first);
+    for (var i = 0; i < 2; i++) {
+      final next = _open();
+      await _settle(next);
+      expect(next.read(currentSessionProvider), 'old');
+      expect(next.read(warmSessionPreviewProvider)?.id, 'old');
+    }
+    final next = _open();
+    await _settle(next);
+    final switcher = next.read(activeHostProvider.notifier);
+    switcher.select(_other);
+    switcher.select(_remote);
+    next.read(currentSessionProvider.notifier).select(null);
+    await _settle(next);
+    expect(next.read(currentSessionProvider), isNull);
+    final reopened = _open();
+    await _settle(reopened);
+    expect(reopened.read(currentSessionProvider), isNull);
+  });
+
   test('returning to either remote host reopens its last chat, never the other host’s', () async {
     final viewed = <ChatTarget?>[];
     final c = await _twoHosts(_Host('mac-chat'), _Host('pc-chat'), viewed: viewed);
@@ -291,7 +357,7 @@ void main() {
     expect(next.read(viewedChatProvider), (host: HostRef.local, sessionId: 'local-session'));
   });
 
-  test('off, local selection, then enabling startup connect does not open that ID on the remote', () async {
+  test('a local choice leaves the remote host’s own selection intact', () async {
     await _seed();
     await _rememberRemoteSelection();
     final local = _open();
@@ -304,8 +370,8 @@ void main() {
     final next = _open(viewed: viewed);
     await _settle(next);
     expect(next.read(activeHostProvider), _remote);
-    expect(next.read(currentSessionProvider), isNull);
-    expect(viewed.whereType<ChatTarget>(), isEmpty);
+    expect(next.read(currentSessionProvider), 'remote-session');
+    expect(viewed.whereType<ChatTarget>(), everyElement((host: _remote, sessionId: 'remote-session')));
   });
 
   test('legacy remote ID is not assumed local when the saved host is skipped', () async {
@@ -376,7 +442,7 @@ void main() {
     expect(next.read(viewedChatProvider), (host: _remote, sessionId: 'remote-session'));
   });
 
-  test('an explicit new chat while startup stays local also clears the remembered remote selection', () async {
+  test('an explicit local new chat clears only the local selection', () async {
     await _seed();
     await _rememberRemoteSelection();
     final local = _open();
@@ -388,7 +454,7 @@ void main() {
     final next = _open();
     await _settle(next);
     expect(next.read(activeHostProvider), _remote);
-    expect(next.read(currentSessionProvider), isNull);
+    expect(next.read(currentSessionProvider), 'remote-session');
   });
 
   test('a relay display-name change does not change the saved conversation owner', () async {

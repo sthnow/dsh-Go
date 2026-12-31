@@ -129,6 +129,92 @@ void main() {
   final b = PairedComputer.fromJson({'name': 'Desk', 'key': 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA'})!;
   final hostA = HostRef.computer(a.id), hostB = HostRef.computer(b.id);
 
+  test('a fresh process opens each paired transcript before dialing, then follows only the confirmed chat', () {
+    return HttpOverrides.runWithHttpOverrides(() async {
+      final root = await Directory.systemTemp.createTemp('paired-restart-');
+      messenger.setMockMethodCallHandler(paths, (_) async => root.path);
+      addTearDown(() async {
+        messenger.setMockMethodCallHandler(paths, null);
+        await root.delete(recursive: true);
+      });
+      final deskA = await _Desk.start('A'), deskB = await _Desk.start('B');
+      SharedPreferences.setMockInitialValues({
+        ComputersController.prefsKey: jsonEncode([a.toJson(), b.toJson()]),
+      });
+      final store = MemorySecretStore();
+      Future<ProviderContainer> launch() async {
+        final c = ProviderContainer(
+          overrides: [
+            secretStoreProvider.overrideWithValue(store),
+            networkKicksProvider.overrideWithValue(const Stream.empty()),
+            relayBackendProvider.overrideWithValue(FakeRelayBackend(available: false)),
+            computerRoadProvider.overrideWith((ref, host) => (host == hostA ? deskA : deskB).road()),
+            dsBotOwnedSessionsProvider.overrideWithValue(const {}),
+          ],
+        );
+        c.listen(currentSessionProvider, (_, _) {});
+        await c.read(activeHostProvider.notifier).ready;
+        await c.read(computersProvider.notifier).ready;
+        await waitSync(() => c.read(settingsProvider).loaded, 'settings');
+        c.listen(drawerScopeProvider, (_, _) {});
+        c.listen(_chat, (_, _) {});
+        return c;
+      }
+
+      final first = await launch();
+      final disk = RemoteDataCache(enabled: true, root: () async => Directory('${root.path}/remote-cache'));
+      for (final host in [hostA, hostB]) {
+        first.read(activeHostProvider.notifier).select(host);
+        final label = host == hostA ? 'A' : 'B';
+        await waitSync(
+          () =>
+              first.read(_chat).controlReady &&
+              first.read(drawerScopeProvider)?.readOnly == false &&
+              first.read(drawerScopeProvider)?.sessions.firstOrNull?.title == label,
+          'ready $label',
+        );
+        first.read(currentSessionProvider.notifier).select(_session);
+        await first.pump();
+        final key = first.read(remoteCacheScopeProvider);
+        for (
+          var i = 0;
+          i < 100 && (await disk.readTranscript(key, _session) == null || await disk.readSessions(key) == null);
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(await disk.readTranscript(key, _session), isNotNull, reason: 'persisted body $label');
+        expect((await disk.readSessions(key))?.firstOrNull?.title, label);
+      }
+      first.dispose();
+      deskA.hold = deskB.hold = true;
+      final next = await launch();
+      addTearDown(next.dispose);
+      for (final (host, title) in [(hostB, 'B'), (hostA, 'A'), (hostB, 'B')]) {
+        next.read(activeHostProvider.notifier).select(host);
+        await waitSync(() => next.read(currentSessionProvider) == _session, 'selection $title');
+        await waitSync(() => next.read(remoteCacheScopeProvider).isNotEmpty, 'scope $title');
+        await waitSync(
+          () =>
+              next.read(_chat).title == title &&
+              next.read(_chat).items.whereType<UserChatItem>().any((m) => m.text == title),
+          'offline $title',
+        );
+        expect(next.read(_chat).controlReady, isFalse);
+        expect(next.read(warmSessionPreviewProvider)?.id, _session);
+        expect(next.read(_chat).items.whereType<UserChatItem>().map((m) => m.text), [title]);
+        expect(deskA.follows, [null]);
+        expect(deskB.follows, [null]);
+      }
+      deskB.dial.complete();
+      await waitSync(() => deskB.requested, 'awaiting authority');
+      expect(deskB.follows, [null]);
+      deskB.list.complete();
+      await waitSync(() => deskB.follows.length == 2, 'confirmed');
+      expect(deskB.follows, [null, 1]);
+    }, RealSyncHttp());
+  });
+
   test('the exact list and body survive A → B → A before dialing or receiving a reply', () {
     return HttpOverrides.runWithHttpOverrides(() async {
       final root = await Directory.systemTemp.createTemp('paired-return-');

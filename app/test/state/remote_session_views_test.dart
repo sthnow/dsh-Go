@@ -5,8 +5,11 @@ import 'dart:typed_data';
 import 'package:dsh_app/remote/cache/remote_data_cache.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/drawer_view_state.dart';
+import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/session_list_reads.dart';
 import 'package:dsh_app/state/image_snapshots.dart';
 import 'package:dsh_app/state/read_list_identity.dart';
+import 'package:dsh_app/state/read_list_epoch.dart';
 import 'package:dsh_app/state/session_deletion_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/workspaces_state.dart';
@@ -23,6 +26,11 @@ const _work = Workspace(workspaceId: 'w', path: '/fixtures/w', title: 'Fixture w
 const _other = Workspace(workspaceId: 'b', path: '/fixtures/b', title: 'Fixture other', sessionIds: ['A-1']);
 const _ready = WorkspacesState(status: WorkspacesStatus.ready, workspaces: [_work, _other]);
 const _revision = '11111111-1111-4111-8111-111111111111';
+
+class _RemoteSelection extends ActiveHostController {
+  @override
+  HostRef build() => const HostRef.relay('fixture');
+}
 
 class _UnchangedCarrier extends FakePluginCarrier implements SessionListSyncCarrier {
   final bases = <String?>[];
@@ -237,6 +245,78 @@ void main() {
       gate.complete(ListHost.sessions('A', count: 2));
       await loading;
     }
+  });
+
+  test(
+    'the first auxiliary reader uses the confirmed disk revision and shares the merged rows with the drawer',
+    () async {
+      final wire = _UnchangedCarrier();
+      final client = DshClient.withCarrier(wire);
+      addTearDown(client.close);
+      await client.mux.ready();
+      final connection = HostConnection(client: client, isLocal: false, kind: HostKind.relay, hostId: 'fixture');
+      final container = ProviderContainer(
+        overrides: [
+          activeHostProvider.overrideWith(_RemoteSelection.new),
+          activeConnectionProvider.overrideWithValue(AsyncData(connection)),
+          remoteDataCacheProvider.overrideWithValue(disk),
+          remoteCacheScopeProvider.overrideWithValue(_key),
+        ],
+      );
+      containers.add(container);
+      final initial = await client.syncSessionList();
+      await disk.writeSessionSnapshot(_key, initial);
+      wire.bases.clear();
+      final reads = container.read(sessionListReadsProvider);
+      final running = reads.rows(client, ListConsumer.runs);
+      final confirmed = reads.read(client, ListConsumer.drawer);
+      final notices = reads.rows(client, ListConsumer.alerts);
+      final background = reads.rows(client, ListConsumer.background);
+      final result = await confirmed;
+      expect(result.revision, _revision);
+      expect(result.rows.map((s) => s.sessionId), ['A-0', 'A-1']);
+      for (final future in [running, notices, background]) {
+        expect(await future, same(result.rows));
+      }
+      expect(wire.bases, [_revision]);
+      await reads.read(client, ListConsumer.refresh);
+      expect(wire.bases, [_revision, _revision]);
+    },
+  );
+
+  test('delayed background reads cannot seed a replacement credential epoch or evict its new flight', () async {
+    await host.client.mux.ready();
+    final conn = HostConnection(client: host.client, isLocal: false, kind: HostKind.relay, hostId: 'fixture');
+    final c = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(_RemoteSelection.new),
+        activeConnectionProvider.overrideWithValue(AsyncData(conn)),
+        remoteDataCacheProvider.overrideWithValue(disk),
+        remoteCacheScopeProvider.overrideWithValue(''),
+      ],
+    );
+    containers.add(c);
+    final reads = c.read(sessionListReadsProvider);
+    final pending = <Completer<Object?>>[];
+    host.carrier.handlers['session/list'] = (_) {
+      final gate = Completer<Object?>();
+      pending.add(gate);
+      return gate.future;
+    };
+    final a = expectLater(reads.rows(host.client, ListConsumer.alerts), throwsA(isA<DshClosedException>()));
+    final b = expectLater(reads.rows(host.client, ListConsumer.runs), throwsA(isA<DshClosedException>()));
+    await Future<void>.delayed(Duration.zero);
+    expect(pending, hasLength(1));
+    c.read(readListCredentialEpochProvider.notifier).advance();
+    final next = reads.rows(host.client, ListConsumer.background);
+    pending.first.complete(ListHost.sessions('old'));
+    await Future.wait([a, b]);
+    final joined = reads.rows(host.client, ListConsumer.alerts);
+    await Future<void>.delayed(Duration.zero);
+    expect(pending, hasLength(2));
+    pending.last.complete(ListHost.sessions('fresh'));
+    expect((await next).single.sessionId, 'fresh-0');
+    expect(await joined, same(await next));
   });
 
   test('an unchanged versioned response does not rewrite either disk snapshot', () async {

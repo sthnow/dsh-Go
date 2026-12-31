@@ -109,7 +109,16 @@ final _relayOfflineIdentity = FutureProvider.autoDispose
 final remoteDiskIdentityProvider = Provider<ReadListIdentity?>((ref) {
   final selected = ref.watch(activeHostProvider);
   if (selected.isLocal || selected.isThisComputer) return null;
-  if (selected.kind == HostKind.computer) return ref.watch(_pairedCacheIdentityProvider);
+  if (selected.kind == HostKind.computer) {
+    final live = ref.watch(_pairedCacheIdentityProvider);
+    if (_pairedCacheAccessRejected(ref, selected)) return null;
+    if (live != null) return live;
+    if (ref.watch(readListLiveConnectionProvider) != null) return null;
+    // A cold process has no in-memory pairing proof. The persisted binding is
+    // display-only and independently rechecks the paired key, route identity,
+    // and (for Relay) the current signed-in account before exposing a scope.
+    return ref.watch(_pairedDiskIdentityProvider(selected)).asData?.value;
+  }
   // A known rejection is not the same as a directory or connection timeout.
   final failure = ref.watch(activeConnectionProvider.select((connection) => connection.error));
   if (isCacheAccessRejected(failure)) {

@@ -62,10 +62,12 @@ class RemoteMessage {
     final data = result?['data'];
     if (result == null || data is! Uint8List) return utf8.encode(jsonEncode(toJson()));
     final metadata = {...result}..remove('data');
-    final header = utf8.encode(jsonEncode({
-      ...toJson(),
-      'payload': {...asMap(payload)!, 'result': metadata},
-    }));
+    final header = utf8.encode(
+      jsonEncode({
+        ...toJson(),
+        'payload': {...asMap(payload)!, 'result': metadata},
+      }),
+    );
     _checkBinaryLengths(header.length, data.length);
     final frame = Uint8List(_binaryPrefixBytes + header.length + data.length)
       ..setAll(0, _binaryMagic)
@@ -157,6 +159,7 @@ class _Assembly {
   final int totalBytes;
   final BytesBuilder bytes = BytesBuilder(copy: false);
   int received = 0;
+  Stopwatch? measurement;
 }
 
 /// Splits plaintext before Noise encryption and reassembles it after
@@ -172,6 +175,10 @@ class SecureMessageCodec {
   int _nextMessageId = 1;
   int _limit = maxSecureMessageBytes;
   final Map<int, _Assembly> _assemblies = {};
+  bool measureInbound = false;
+  final _measurements = Expando<({int fragments, int assemblyUs})>();
+
+  ({int fragments, int assemblyUs})? inboundTiming(Uint8List message) => _measurements[message];
 
   int get maxMessageBytes => _limit;
 
@@ -210,6 +217,7 @@ class SecureMessageCodec {
       if (frame.length > _limit) {
         throw const ProtocolError('Secure message exceeds the reassembly limit.', 'FRAME_TOO_LARGE');
       }
+      if (measureInbound) _measurements[frame] = (fragments: 1, assemblyUs: 0);
       return frame;
     }
     if (frame.length < _fragmentHeaderBytes || frame[4] != _fragmentVersion) {
@@ -241,6 +249,7 @@ class SecureMessageCodec {
         throw const ProtocolError('Secure fragment sequence is invalid.');
       }
       assembly = _assemblies[messageId] = _Assembly(total, totalBytes);
+      if (measureInbound) assembly.measurement = Stopwatch()..start();
     }
     final chunksSoFar = assembly.received == 0
         ? 0
@@ -256,7 +265,11 @@ class SecureMessageCodec {
     if (assembly.received != totalBytes) {
       throw const ProtocolError('Secure message length is invalid.');
     }
-    return assembly.bytes.takeBytes();
+    final message = assembly.bytes.takeBytes();
+    if (assembly.measurement case final clock?) {
+      _measurements[message] = (fragments: total, assemblyUs: clock.elapsedMicroseconds);
+    }
+    return message;
   }
 
   void reset() {

@@ -170,4 +170,15 @@ void main() {
     final sending = deriveRows(items: const [], pending: [prompt]);
     expect(sending.map((r) => r.runtimeType), [PendingRow]);
   });
+
+  test('commands from separate sources are inserted by sequence', () {
+    final rows = deriveRows(
+      items: [user(10, 'after')],
+      commands: const [
+        CommandNotice(id: 'output', name: 'diff', seq: 20, done: true),
+        CommandNotice(id: 'compact', name: 'compact', seq: 5, done: true),
+      ],
+    );
+    expect(rows.whereType<CommandNoticeRow>().map((row) => row.notice.id), ['compact', 'output']);
+  });
 }

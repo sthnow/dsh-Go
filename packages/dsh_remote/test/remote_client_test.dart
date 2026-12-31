@@ -234,19 +234,38 @@ void main() {
           final request = args['request'] as Map;
           writes.add(request);
           if (request.containsKey('saw')) {
-            return {'ok': false, 'error': {'code': code, 'message': 'Unknown field saw'}};
+            return {
+              'ok': false,
+              'error': {'code': code, 'message': 'Unknown field saw'},
+            };
           }
           admitted.add(request);
-          return {'ok': true, 'value': {'accepted': true}};
+          return {
+            'ok': true,
+            'value': {'accepted': true},
+          };
         };
         const id = 'screen:session-1:550e8400-e29b-41d4-a716-446655440000';
-        const original = {'kind': 'companion-screen-line', 'sessionId': 'session-1', 'id': id,
-          'text': '我们刚才一起笑了。', 'saidAtUtc': 1796126400000,
-          'source': {'provider': 'phone-provider', 'model': 'phone-model'}};
-        await client.appendCompanionScreenLine(sessionId: 'session-1', id: id, text: '我们刚才一起笑了。',
-          saidAtUtc: 1796126400000, source: const ModelSelection(provider: 'phone-provider', model: 'phone-model'),
-          saw: '船长的雨衣');
-        expect(writes, [{...original, 'saw': '船长的雨衣'}, original]);
+        const original = {
+          'kind': 'companion-screen-line',
+          'sessionId': 'session-1',
+          'id': id,
+          'text': '我们刚才一起笑了。',
+          'saidAtUtc': 1796126400000,
+          'source': {'provider': 'phone-provider', 'model': 'phone-model'},
+        };
+        await client.appendCompanionScreenLine(
+          sessionId: 'session-1',
+          id: id,
+          text: '我们刚才一起笑了。',
+          saidAtUtc: 1796126400000,
+          source: const ModelSelection(provider: 'phone-provider', model: 'phone-model'),
+          saw: '船长的雨衣',
+        );
+        expect(writes, [
+          {...original, 'saw': '船长的雨衣'},
+          original,
+        ]);
         expect(admitted, [original]);
       });
     }
@@ -255,11 +274,21 @@ void main() {
       test('$code does not resubmit a screen line with a detail', () async {
         final target = await signInAndFindHost();
         final client = await account.connectHost(target, muxOptions: fastMux);
-        host.handlers['session/prompt'] = (args) => {'ok': false, 'error': {'code': code, 'message': code}};
-        await expectLater(client.appendCompanionScreenLine(sessionId: 'session-1',
-          id: 'screen:session-1:550e8400-e29b-41d4-a716-446655440000', text: '我们刚才一起笑了。', saidAtUtc: 1796126400000,
-          source: const ModelSelection(provider: 'phone-provider', model: 'phone-model'), saw: '船长的雨衣'),
-          throwsA(isA<DshRemoteException>().having((error) => error.code, 'code', code)));
+        host.handlers['session/prompt'] = (args) => {
+          'ok': false,
+          'error': {'code': code, 'message': code},
+        };
+        await expectLater(
+          client.appendCompanionScreenLine(
+            sessionId: 'session-1',
+            id: 'screen:session-1:550e8400-e29b-41d4-a716-446655440000',
+            text: '我们刚才一起笑了。',
+            saidAtUtc: 1796126400000,
+            source: const ModelSelection(provider: 'phone-provider', model: 'phone-model'),
+            saw: '船长的雨衣',
+          ),
+          throwsA(isA<DshRemoteException>().having((error) => error.code, 'code', code)),
+        );
         expect(host.calls.where((call) => call.$1 == 'session/prompt'), hasLength(1));
       });
     }
@@ -537,6 +566,36 @@ void main() {
       expect((await client.listSessions()).single.sessionId, 'session-1');
       expect(host.calls.where((c) => c.$1 == 'session/list'), hasLength(2));
       expect(host.rpcMethods.where((m) => m == 'harness.remote.transfer.commit'), hasLength(1));
+    });
+
+    test('an oversized versioned list replay preserves the listSync marker', () async {
+      final target = await signInAndFindHost();
+      host.capabilities.add('remote.session.list.delta.v1');
+      host.directResponseLimit = 64;
+      var calls = 0;
+      host.handlers['session/list'] = (args) {
+        calls++;
+        expect(args, {'_request': <String, Object?>{}});
+        return {
+          'ok': true,
+          'value': {
+            'items': [
+              {'sessionId': 'session-1', 'updatedAt': 1786000000000},
+            ],
+            'listSync': {'revision': '11111111-1111-4111-8111-111111111111', 'count': 1},
+          },
+        };
+      };
+      final client = await account.connectHost(target, muxOptions: fastMux);
+      final first = await client.syncSessionList();
+      final second = await client.syncSessionList(base: first);
+      expect(second.rows.single.sessionId, 'session-1');
+      // Each of the two versioned reads is refused once on the direct path,
+      // then completed through transfer; the replayed request must still carry
+      // listSync on the second read.
+      expect(calls, 4);
+      final transferred = host.unaryRequests.last;
+      expect(transferred['listSync'], {'revision': first.revision});
     });
 
     test('a Host without transfer keeps the original response error', () async {

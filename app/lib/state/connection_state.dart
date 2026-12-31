@@ -6,6 +6,7 @@ import 'package:dsh_remote/dsh_remote.dart' show GatewayException, GatewaySessio
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../desktop/dsh_presence.dart' show dshPresenceProvider;
+import '../diagnostics/sync_diagnostics.dart';
 import '../l10n/l10n.dart';
 import '../remote/computer/cache_authority.dart';
 import '../remote/computer/computer_link.dart';
@@ -29,6 +30,7 @@ import 'permission_default_repair.dart';
 import 'provider_backend.dart';
 import 'provider_keys.dart';
 import 'settings_state.dart';
+import 'sessions_state.dart' show currentSessionProvider;
 import 'unified_hosts.dart';
 
 /// A connected DSH host: the on-device engine, an SSH host or a relay device.
@@ -820,6 +822,14 @@ final activeConnectionProvider = Provider<AsyncValue<HostConnection?>>((ref) {
   final host = ref.watch(activeHostProvider);
   final connection = _connectionForHost(ref, host);
   ref.read(connectionDiagnosticsProvider)._observe(ref, host, connection);
+  final live = connection.asData?.value;
+  if (live?.client.remoteCarrier case final carrier?) {
+    final log = ref.read(syncDiagnosticsProvider);
+    carrier.syncProbe = log.enabled ? log.record : null;
+    if (live!.kind == host.kind && live.hostId == host.id && live.hasDsh && ref.exists(currentSessionProvider)) {
+      ref.read(currentSessionProvider.notifier).prepareRestore(host, carrier);
+    }
+  }
   // Rebuilds can retain the previous value after its client has been disposed.
   return connection;
 });

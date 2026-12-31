@@ -451,16 +451,12 @@ class ActiveHostController extends Notifier<HostRef> {
   /// relay account): leave one in use for 本机, and drop one only saved for
   /// the next launch (with 连接上次使用的主机 off, this launch never used it).
   Future<void> forget(bool Function(HostRef host) gone) async {
-    void forgetChats() {
-      if (ref.exists(currentSessionProvider)) ref.read(currentSessionProvider.notifier).forgetHosts(gone);
-    }
     final fallback = ref.read(defaultHostProvider);
-    if (gone(state)) {
-      select(fallback);
-      forgetChats();
-      return;
-    }
-    forgetChats();
+    final leaving = gone(state);
+    if (leaving) select(fallback);
+    if (ref.exists(currentSessionProvider)) ref.read(currentSessionProvider.notifier).forgetHosts(gone);
+    await CurrentSessionController.forgetSavedSessions(gone);
+    if (leaving || !ref.mounted) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (gone(_normalize(HostRef.decode(prefs.getString(prefsKey), fallback)))) {

@@ -34,6 +34,7 @@ import '../../state/agents_state.dart' show subagentParentProvider;
 import '../../state/attachments.dart';
 import '../../state/balance_state.dart';
 import '../../state/chat_error_text.dart';
+import '../../diagnostics/sync_diagnostics.dart';
 import '../../state/chat_state.dart';
 import '../../state/commands_state.dart';
 import '../../state/compose_inbox.dart';
@@ -163,6 +164,7 @@ class ChatScreen extends ConsumerStatefulWidget {
 }
 
 class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObserver {
+  (HostRef, String)? _readyChat;
   final _toTop = defaultTargetPlatform == TargetPlatform.iOS ? StatusBarTop() : null;
 
   void Function()? _endInteraction;
@@ -2067,6 +2069,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
 
     final title = switch (chat?.title ?? listedTitle) {
       final t? when t.trim().isNotEmpty => chatTitleShown(t.trim()),
+      _ when preview => connected ? l10n.stateChatSynchronizing : l10n.readListOffline,
       _ => l10n.commonNewChat,
     };
     final approval = chat?.approval;
@@ -2129,6 +2132,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         preview ||
         sessionId != null &&
             ref.watch(subagentParentProvider(sessionId).select((p) => p?.address.mode == SubagentMode.oneShot));
+    final usable = !readOnly && connected && sessionId != null && chat?.controlReady == true;
+    final ready = usable ? (host, sessionId) : null;
+    if (_readyChat != ready) {
+      _readyChat = ready;
+      if (ready != null && ref.read(syncDiagnosticsProvider).enabled) {
+        final timer = Stopwatch()..start();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted ||
+              _readyChat != ready ||
+              ref.read(activeHostProvider) != ready.$1 ||
+              ref.read(currentSessionProvider) != ready.$2 ||
+              !ref.read(chatProvider(ready.$2)).controlReady) {
+            return;
+          }
+          ref.read(syncDiagnosticsProvider).record('chat_usable_frame', {'frameWaitMs': timer.elapsedMilliseconds});
+        });
+      }
+    }
     // A subagent conversation: 「‹ 上级对话」 takes the menu key's place, so
     // the 新对话 key would have nothing to mirror.
     final isChild = sessionId != null && ref.watch(subagentParentProvider(sessionId).select((p) => p != null));

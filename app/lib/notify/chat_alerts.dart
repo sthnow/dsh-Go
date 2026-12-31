@@ -399,7 +399,9 @@ abstract class AlertSource {
 
 /// [AlertSource] over a [DshClient].
 class DshAlertSource implements AlertSource {
-  DshAlertSource(this.client);
+  DshAlertSource(this.client, {this.readList});
+
+  final Future<List<SessionSummary>> Function()? readList;
 
   final DshClient client;
 
@@ -509,11 +511,7 @@ class HostAlertTracker {
     this.announceDelay = const Duration(milliseconds: 800),
     this.reconcileDelay = const Duration(seconds: 3),
     Duration? externalPollInterval,
-    this.retryDelays = const [
-      Duration(milliseconds: 250),
-      Duration(milliseconds: 1500),
-      Duration(milliseconds: 4000),
-    ],
+    this.retryDelays = const [Duration(milliseconds: 250), Duration(milliseconds: 1500), Duration(milliseconds: 4000)],
   }) : externalPollInterval =
            externalPollInterval ?? (host.kind == HostKind.computer ? defaultComputerPollInterval : null);
 
@@ -578,6 +576,7 @@ class HostAlertTracker {
   final Map<String, bool> _running = {};
   final Map<String, DateTime> _lastUpdatedAt = {};
   bool _seeded = false;
+
   /// Pre-existing external cold sessions discovered at initial seed that have
   /// not yet had their baseline `lastTurn` seq recorded in [_turnsSeen].
   final Set<String> _unseededHistoricalExternal = {};
@@ -643,7 +642,7 @@ class HostAlertTracker {
     for (final pending in source.pendingRequests) {
       _onEvent(pending);
     }
-    if (source.connected) unawaited(_resync(seedOnly: true));
+    if (source.connected) unawaited(_resync(seedOnly: true, opening: true));
     final poll = externalPollInterval;
     if (poll != null && poll > Duration.zero) {
       _externalPoll = Timer.periodic(poll, (_) {
@@ -714,7 +713,7 @@ class HostAlertTracker {
         _stale = {..._requests.keys};
         _reconcile?.cancel();
         _reconcile = Timer(reconcileDelay, _dropStale);
-        unawaited(_resync());
+        unawaited(_resync(opening: true));
       case ApprovalRequestedEvent(:final request):
         _onRequest(
           request.eventId,
@@ -910,7 +909,8 @@ class HostAlertTracker {
             error is DshTransportException ||
             error is DshCarrierLostException ||
             error is DshProtocolException ||
-            error is DshHttpException && (error.statusCode >= 500 || error.statusCode == 408 || error.statusCode == 429) ||
+            error is DshHttpException &&
+                (error.statusCode >= 500 || error.statusCode == 408 || error.statusCode == 429) ||
             error is DshRemoteException && (error.code == 'gateway/internal' || error.details['retryable'] == true);
         if (!current()) return;
         if (!retryable) {
@@ -962,7 +962,7 @@ class HostAlertTracker {
   /// in-flight `_pendingIdle` reads are never hijacked and idle unchanged rows
   /// keep their `_statusRevision` intact so live completions keep their
   /// provenance and freshness.
-  Future<void> _resync({bool seedOnly = false, bool periodic = false}) async {
+  Future<void> _resync({bool seedOnly = false, bool periodic = false, bool opening = false}) async {
     final revision = _revision;
     final generation = _generation;
     final provenance = _readyProvenance;
@@ -970,7 +970,8 @@ class HostAlertTracker {
     try {
       final List<SessionSummary> list;
       try {
-        list = await source.listSessions();
+        final seed = opening && source is DshAlertSource ? (source as DshAlertSource).readList : null;
+        list = await (seed?.call() ?? source.listSessions());
       } catch (_) {
         return;
       }

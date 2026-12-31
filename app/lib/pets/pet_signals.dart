@@ -23,6 +23,7 @@ import '../state/notify_state.dart' show FlagController, appForegroundProvider, 
 import '../state/run_activity.dart';
 import '../state/run_pulse.dart';
 import '../state/session_attention_state.dart';
+import '../state/session_list_reads.dart';
 import '../state/slim_mode_state.dart';
 import 'overlay_channel.dart' show petOverlayChannelProvider;
 import 'pet_mood.dart';
@@ -297,13 +298,14 @@ _Lineage _lineage(SessionSummary s) => (title: s.title, isSubagent: s.isSubagent
 /// Running conversations and subagents of one host, from its `$events`
 /// (status edges) and `session/list` (lineage).
 class _HostRuns {
-  _HostRuns(this.host, this.client, this.clock, this.onChange) {
+  _HostRuns(this.host, this.client, this.clock, this.onChange, this.readRuns) {
     _sub = client.hostEvents.listen(_onEvent, onError: (_) {});
     if (client.mux.generation != null) unawaited(_list());
   }
 
   final HostRef host;
   final DshClient client;
+  final Future<List<SessionSummary>> Function() readRuns;
   final DateTime Function() clock;
   final void Function() onChange;
   late final StreamSubscription<HostEvent> _sub;
@@ -384,7 +386,7 @@ class _HostRuns {
     _statusDuringList.clear();
     _infoDuringList.clear();
     try {
-      final list = await client.listSessions();
+      final list = await readRuns();
       if (_disposed || readyEpoch != _readyEpoch) return;
       // Merge the snapshot only for fields untouched by newer stream edges.
       // Tombstones stay in the sets until this request finishes, so a removal
@@ -465,7 +467,14 @@ class PetRunsController extends Notifier<List<PetRun>> {
     current?.dispose();
     _hosts.remove(host);
     if (connection != null) {
-      _hosts[host] = _HostRuns(host, connection.client, ref.read(petClockProvider), _changed);
+      final client = connection.client;
+      _hosts[host] = _HostRuns(
+        host,
+        client,
+        ref.read(petClockProvider),
+        _changed,
+        host.isLocal ? client.listSessions : () => ref.read(sessionListReadsProvider).rows(client, ListConsumer.runs),
+      );
     }
     _changed();
   }
@@ -538,8 +547,7 @@ final petFocusProvider = NotifierProvider<PetFocusController, PetFocus?>(PetFocu
 /// Tools whose exact call preview supports inline Allow/Deny actions (`approvalPreview`).
 const _inlineApprovableTools = {'bash', 'pwsh', 'write', 'edit', 'str_replace_editor', 'web_fetch'};
 
-bool _isPlanReview(UserQuestionRequest request) =>
-    request.questions.any((q) => q.intent?['kind'] == 'plan-review');
+bool _isPlanReview(UserQuestionRequest request) => request.questions.any((q) => q.intent?['kind'] == 'plan-review');
 
 /// Pending approvals and questions on one host, with real host `eventId`s and
 /// subagent-to-root lineage resolution.
@@ -747,7 +755,8 @@ PetFocus petFocusOf(HostRef host, String sessionId, ChatState s, RunActivity? ac
     compacting: compacting,
     waitingKey: approval?.eventId ?? question?.eventId,
     waitingQuestion: question != null && !isPlan,
-    waitingApprovable: approval != null && approval.callId != null && _inlineApprovableTools.contains(approval.toolName),
+    waitingApprovable:
+        approval != null && approval.callId != null && _inlineApprovableTools.contains(approval.toolName),
   );
 }
 

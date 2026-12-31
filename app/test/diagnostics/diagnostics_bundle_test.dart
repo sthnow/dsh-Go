@@ -212,6 +212,21 @@ void main() {
     expect(files.keys, ['summary.json', 'settings.json', 'engine.log']);
   });
 
+  test('sync timing entries are included in the exported diagnostic file', () {
+    final snapshot = DiagnosticsSnapshot(
+      at: _at,
+      status: _status(crashed: false),
+      settings: const AppSettings(loaded: true),
+      syncDiagnostics: const [
+        {'stage': 'session_list_confirm', 'durationMs': 12, 'rows': 3},
+      ],
+    );
+    final files = _unzip(DiagnosticsBundle.build(snapshot));
+    expect(files.keys, contains('sync-diagnostics.json'));
+    final sync = jsonDecode(files['sync-diagnostics.json']!) as Map<String, Object?>;
+    expect((sync['entries']! as List).single, {'stage': 'session_list_confirm', 'durationMs': 12, 'rows': 3});
+  });
+
   test('the log keeps the newest lines only', () {
     final snapshot = DiagnosticsSnapshot(
       at: _at,

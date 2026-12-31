@@ -97,6 +97,9 @@ class SecureChannel {
   SecureChannelClosed? _closedReason;
   bool _closed = false;
   Future<void> _sendTail = Future.value();
+  set measureInbound(bool enabled) => _incoming.measureInbound = enabled;
+
+  ({int fragments, int assemblyUs})? inboundTiming(Uint8List message) => _incoming.inboundTiming(message);
 
   RemoteTransportMode get mode => _transport.mode;
 

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:dsh_app/remote/secret_store.dart';
 import 'package:dsh_app/remote/relay/relay_backend.dart' show RelayCachePinBackend;
 import 'package:dsh_app/remote/cache/remote_data_cache.dart';
@@ -16,6 +19,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import '../plugins/support/fake_plugin_host.dart';
 import '../remote/support/fake_relay.dart';
@@ -32,6 +36,23 @@ class _PairConnection extends SwitchConnection {
   _PairConnection(super.initial);
 
   void reject() => state = AsyncError(const HostLinkError(HostLinkErrorKind.authFailed, 'refused'), StackTrace.current);
+}
+
+class _HeldPairingStore extends InMemorySharedPreferencesStore {
+  _HeldPairingStore(super.data) : super.withData();
+  final started = Completer<void>();
+  final release = Completer<void>();
+  final saved = Completer<void>();
+
+  @override
+  Future<bool> setValue(String type, String key, Object value) async {
+    if (!key.startsWith('flutter.remote_cache_paired.')) return super.setValue(type, key, value);
+    started.complete();
+    await release.future;
+    final result = await super.setValue(type, key, value);
+    saved.complete();
+    return result;
+  }
 }
 
 class _Hosts extends HostsController {
@@ -98,6 +119,7 @@ const ssh = SshHostConfig(
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   ProviderContainer container(List<Override> overrides) {
@@ -161,6 +183,196 @@ void main() {
     expect(fixture.read(remoteCacheScopeProvider), first, reason: 'a new authorized proof can reopen its own snapshot');
     connection.set(verified(hasDsh: false));
     expect(fixture.read(remoteCacheScopeProvider), isEmpty);
+  });
+
+  test('changing only a paired relay token revokes the in-process cache proof', () async {
+    final pairing = PairedComputer.fromJson({
+      'name': 'Desk',
+      'key': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      'relay': 'https://relay.example.com',
+    })!;
+    final host = HostRef.computer(pairing.id);
+    SharedPreferences.setMockInitialValues({ComputersController.prefsKey: '[${jsonEncode(pairing.toJson())}]'});
+    final client = DshClient.withCarrier(FakePluginCarrier());
+    addTearDown(client.close);
+    await client.mux.ready();
+    final fixture = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(() => _Host(host)),
+        switchConnectionProvider.overrideWith(() => _PairConnection(null)),
+        activeConnectionProvider.overrideWith((ref) => ref.watch(switchConnectionProvider)),
+        settingsProvider.overrideWith(_Settings.new),
+        secretStoreProvider.overrideWithValue(MemorySecretStore()),
+      ],
+    );
+    addTearDown(fixture.dispose);
+    await fixture.read(computersProvider.notifier).ready;
+    final connection = fixture.read(switchConnectionProvider.notifier) as _PairConnection;
+    connection.set(
+      HostConnection(
+        client: client,
+        isLocal: false,
+        kind: HostKind.computer,
+        hostId: host.id,
+        hasDsh: true,
+        verifiedPairing: (key: pairing.key, generation: pairing.cacheGeneration),
+        gatewayCacheAuthority: 'token-rotation-instance',
+      ),
+    );
+    expect(fixture.read(remoteCacheScopeProvider), isNotEmpty);
+    await fixture.read(computersProvider.notifier).updateRelay(host.id, relayToken: 'new-token');
+    expect(fixture.read(remoteCacheScopeProvider), isEmpty);
+  });
+
+  test('a rejected pairing clears its disk binding before a cold restart', () async {
+    final pairing = PairedComputer.fromJson({'name': 'Desk', 'key': 'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA'})!;
+    final host = HostRef.computer(pairing.id);
+    final original = SharedPreferencesStorePlatform.instance;
+    final store = _HeldPairingStore({
+      'flutter.${ComputersController.prefsKey}': '[{"name":"Desk","key":"${pairing.key}"}]',
+    });
+    SharedPreferencesStorePlatform.instance = store;
+    addTearDown(() {
+      if (!store.release.isCompleted) store.release.complete();
+      SharedPreferencesStorePlatform.instance = original;
+    });
+    final client = DshClient.withCarrier(FakePluginCarrier());
+    addTearDown(client.close);
+    await client.mux.ready();
+    HostConnection verified = HostConnection(
+      client: client,
+      isLocal: false,
+      kind: HostKind.computer,
+      hostId: host.id,
+      hasDsh: true,
+      verifiedPairing: (key: pairing.key, generation: pairing.cacheGeneration),
+      gatewayCacheAuthority: 'rejected-instance',
+    );
+    final live = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(() => _Host(host)),
+        switchConnectionProvider.overrideWith(() => _PairConnection(null)),
+        activeConnectionProvider.overrideWith((ref) => ref.watch(switchConnectionProvider)),
+        settingsProvider.overrideWith(_Settings.new),
+      ],
+    );
+    addTearDown(live.dispose);
+    await live.read(computersProvider.notifier).ready;
+    final connection = live.read(switchConnectionProvider.notifier) as _PairConnection;
+    connection.set(verified);
+    live.listen(remoteCacheScopeProvider, (_, _) {});
+    expect(live.read(remoteCacheScopeProvider), isNotEmpty);
+    final prefs = await SharedPreferences.getInstance();
+    await store.started.future.timeout(const Duration(seconds: 2));
+    final key = 'remote_cache_paired.${host.id}';
+    expect(prefs.containsKey(key), isTrue);
+    connection.reject();
+    await live.pump();
+    expect(live.read(remoteCacheScopeProvider), isEmpty);
+    await Future<void>.delayed(Duration.zero);
+    store.release.complete();
+    await store.saved.future.timeout(const Duration(seconds: 2));
+    await Future<void>.delayed(Duration.zero);
+    await prefs.reload();
+    expect(prefs.containsKey(key), isFalse, reason: 'the delayed write must not resurrect a rejected binding');
+    final cold = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(() => _Host(host)),
+        activeConnectionProvider.overrideWithValue(const AsyncData(null)),
+        settingsProvider.overrideWith(_Settings.new),
+      ],
+    );
+    addTearDown(cold.dispose);
+    cold.listen(remoteCacheScopeProvider, (_, _) {});
+    await cold.read(computersProvider.notifier).ready;
+    await cold.pump();
+    await cold.pump();
+    expect(cold.read(remoteCacheScopeProvider), isEmpty);
+  });
+
+  test('a paired gateway binding survives a fresh process for display cache only', () async {
+    final pairing = PairedComputer.fromJson({'name': 'Desk', 'key': 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA'})!;
+    final host = HostRef.computer(pairing.id);
+    SharedPreferences.setMockInitialValues({ComputersController.prefsKey: '[{"name":"Desk","key":"${pairing.key}"}]'});
+    final client = DshClient.withCarrier(FakePluginCarrier());
+    addTearDown(client.close);
+    await client.mux.ready();
+    final live = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(() => _Host(host)),
+        switchConnectionProvider.overrideWith(() => _PairConnection(null)),
+        activeConnectionProvider.overrideWith((ref) => ref.watch(switchConnectionProvider)),
+        settingsProvider.overrideWith(_Settings.new),
+      ],
+    );
+    addTearDown(live.dispose);
+    final computers = live.read(computersProvider.notifier);
+    await computers.ready;
+    final connection = live.read(switchConnectionProvider.notifier) as _PairConnection;
+    connection.set(
+      HostConnection(
+        client: client,
+        isLocal: false,
+        kind: HostKind.computer,
+        hostId: host.id,
+        hasDsh: true,
+        verifiedPairing: (key: pairing.key, generation: pairing.cacheGeneration),
+        gatewayCacheAuthority: 'authority-for-display-only',
+      ),
+    );
+    final scope = live.read(remoteCacheScopeProvider);
+    expect(scope, isNotEmpty);
+    for (var i = 0; i < 20; i++) {
+      if ((await SharedPreferences.getInstance()).getKeys().any((key) => key.startsWith('remote_cache_paired.'))) break;
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    Future<ProviderContainer> reopen() async {
+      final cold = ProviderContainer(
+        overrides: [
+          activeHostProvider.overrideWith(() => _Host(host)),
+          switchConnectionProvider.overrideWith(() => _PairConnection(null)),
+          activeConnectionProvider.overrideWith((ref) => ref.watch(switchConnectionProvider)),
+          settingsProvider.overrideWith(_Settings.new),
+        ],
+      );
+      addTearDown(cold.dispose);
+      cold.listen(remoteDiskIdentityProvider, (_, _) {});
+      for (var i = 0; i < 30 && cold.read(remoteCacheScopeProvider).isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await cold.pump();
+      }
+      return cold;
+    }
+
+    final cold = await reopen();
+    expect(cold.read(remoteCacheScopeProvider), scope);
+    expect(cold.read(readListLiveConnectionProvider), isNull);
+    expect(
+      cold.read(readListIdentityProvider),
+      isNull,
+      reason: 'offline disk binding never grants live read authority',
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      ComputersController.prefsKey,
+      '[{"name":"Desk","key":"${pairing.key}","relay":"https://other.example.com"}]',
+    );
+    expect((await reopen()).read(remoteCacheScopeProvider), isEmpty, reason: 'a changed route is not the saved route');
+    await prefs.setString(
+      ComputersController.prefsKey,
+      '[{"name":"Desk","key":"${pairing.key}","cacheGeneration":"new-pair"}]',
+    );
+    expect((await reopen()).read(remoteCacheScopeProvider), isEmpty, reason: 'pairing again revokes the old binding');
+
+    final retry = cold.read(switchConnectionProvider.notifier) as _PairConnection;
+    retry.reject();
+    expect(cold.read(remoteCacheScopeProvider), isEmpty);
+    retry.set(null);
+    expect(cold.read(remoteCacheScopeProvider), isEmpty, reason: 'a retry cannot reuse the completed disk read');
+    await cold.pump();
+    expect(cold.read(remoteCacheScopeProvider), isEmpty);
+    expect(prefs.containsKey('remote_cache_paired.${host.id}'), isFalse);
   });
 
   test('unknown, unloaded and unpinned SSH identities fail closed', () {
@@ -431,7 +643,7 @@ void main() {
       ],
     );
     final account = _Relay(relay());
-    final server = _Server('https://relay-one.invalid');
+    final server = _Server('https://relay-one.example.com');
     final c = container([
       activeHostProvider.overrideWith(() => _Host(const HostRef.relay('device'))),
       relayServerProvider.overrideWith(() => server),
@@ -440,9 +652,9 @@ void main() {
     expect(c.read(readListIdentityProvider), isNull);
     await c.read(relayAccountProvider.future);
     final first = c.read(readListIdentityProvider)!;
-    server.set('https://relay-two.invalid');
+    server.set('https://relay-two.example.com');
     expect(c.read(readListIdentityProvider), isNot(first));
-    server.set('https://relay-one.invalid');
+    server.set('https://relay-one.example.com');
     account.set(relay(user: 'another-account'));
     expect(c.read(readListIdentityProvider), isNot(first));
     account.set(relay(version: 'v2'));

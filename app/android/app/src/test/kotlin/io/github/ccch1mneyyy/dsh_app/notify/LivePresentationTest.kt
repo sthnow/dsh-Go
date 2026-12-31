@@ -33,8 +33,24 @@ class LivePresentationTest {
         assertFalse(locked.showActions)
     }
 
+    @Test fun criticalTextUsesTheMeasuredTimelinePercentWithoutChangingTheExpandedStatus() {
+        val content = LiveContent.fromMap(
+            mapOf("kind" to "running", "title" to run.title, "chip" to "思考中"),
+            mapOf("taskProgress" to mapOf("kind" to "timeline", "value" to 94, "max" to 100, "step" to "私有步骤")),
+        )!!
+        val card = LivePresentation.of(content, locked = false, workingLabel = "执行中")
+         assertEquals("94%思考中", card.shortCriticalText)
+        assertEquals("思考中", card.shortStatus)
+        assertEquals("思考中 · 私有步骤\n94%", card.body)
+        assertTrue(card.indeterminate)
+        val locked = LivePresentation.of(content, locked = true, workingLabel = "执行中")
+        assertEquals("思考中", locked.shortCriticalText)
+        assertEquals("思考中 · 94%", locked.body)
+    }
+
     @Test fun noActiveStepKeepsTheConversationAndProgressSeparate() {
         val card = LivePresentation.of(run, locked = false, workingLabel = "执行中")
+         assertEquals("40%执行中", card.shortCriticalText)
         assertEquals("执行中", card.shortStatus)
         assertEquals(run.title, card.title)
         assertEquals("执行中\n2/5", card.body)
@@ -46,6 +62,7 @@ class LivePresentationTest {
 
     @Test fun unknownProgressKeepsTheWorkingIndicatorButNeverFillsIt() {
         val card = LivePresentation.of(run.copy(taskProgress = null), locked = false, workingLabel = "执行中")
+        assertEquals("执行中", card.shortCriticalText)
         assertEquals(run.title, card.title)
         assertEquals("执行中", card.body)
         assertTrue(card.indeterminate)
@@ -89,6 +106,7 @@ class LivePresentationTest {
         val finished = run.copy(kind = LiveContent.Kind.STOPPED, text = "已停止", publicText = "已停止", chip = "停止")
         for (locked in listOf(true, false)) {
             val card = LivePresentation.of(finished, locked, "执行中", progressLine = "已完成 2/5 项")
+            assertEquals("停止", card.shortCriticalText)
             assertEquals("已停止", card.body)
             assertFalse(card.hasBar)
             assertFalse(card.showActions)
@@ -102,6 +120,7 @@ class LivePresentationTest {
         )
         assertEquals(run.title, card.title)
         assertEquals("待确认 · 2/5\n审批详情", card.body)
+        assertEquals("待确认", card.shortCriticalText)
         assertTrue(card.hasBar)
         assertFalse(card.indeterminate)
         assertTrue(card.showActions)
@@ -109,6 +128,7 @@ class LivePresentationTest {
             run.copy(kind = LiveContent.Kind.PHONE, phonePaused = true), locked = false, workingLabel = "执行中",
         )
         assertFalse(paused.hasBar)
+        assertEquals(run.chip, paused.shortCriticalText)
         assertTrue(paused.showActions)
         assertFalse(LivePresentation.of(run.copy(kind = LiveContent.Kind.FAILED), false, "执行中").hasBar)
     }
@@ -128,5 +148,21 @@ class LivePresentationTest {
         assertNull(from(0.2, 5))
         assertNull(from(1, 5, "timeline"))
         assertNull(from(1, 5, "guessed"))
+    }
+
+    @Test fun compactCountUsesWholePercentWithoutOverflowOrRoundingUpToDone() {
+        fun critical(value: Int, max: Int) = LivePresentation.of(
+            run.copy(taskProgress = LiveTaskProgress(value, max, isTimeline = false)), false, "执行中",
+        ).shortCriticalText
+         assertEquals("0%执行中", critical(0, 5))
+         assertEquals("66%执行中", critical(2, 3))
+         assertEquals("99%执行中", critical(Int.MAX_VALUE - 1, Int.MAX_VALUE))
+        assertEquals("100%", critical(Int.MAX_VALUE, Int.MAX_VALUE))
+    }
+
+    @Test fun overlongStatusLeavesTheWholePercentRatherThanAClippedWord() {
+        val card = LivePresentation.of(run.copy(mood = "thinking", focusChip = "Think"), false, "Work")
+        assertEquals("40%", card.shortCriticalText)
+        assertEquals("Think", card.shortStatus)
     }
 }

@@ -37,7 +37,11 @@ class RemoteRpcException implements Exception {
 
 /// `event` message payload: `{event, data, seq?, sessionId?}`.
 class RemoteEvent {
-  const RemoteEvent(this.event, this.data, {this.seq});
+  const RemoteEvent(this.event, this.data, {this.seq, this.encodedBytes = 0, this.decodeUs = 0, this.inboundTiming});
+
+  final int encodedBytes;
+  final int decodeUs;
+  final ({int fragments, int assemblyUs})? inboundTiming;
 
   final String event;
   final Object? data;
@@ -46,6 +50,7 @@ class RemoteEvent {
 
 class _Pending {
   _Pending(this.method, this.completer, this.timer);
+  void Function(int bytes, int decodeUs)? received;
   final String method;
   final Completer<Object?> completer;
   final Timer timer;
@@ -92,6 +97,13 @@ class RemoteRpcClient {
     }
   }
 
+  // Correlate by the local request object without adding a field to the wire
+  // or changing the call contract implemented by other RPC clients.
+  final _measurements = Expando<void Function(int, int)>();
+  void measureReply(Map<String, Object?> request, void Function(int bytes, int decodeUs) receive) {
+    _measurements[request] = receive;
+  }
+
   Future<Object?> call(String method, Object? params, {Duration? timeout}) {
     if (_done.isCompleted) {
       return Future.error(
@@ -117,7 +129,7 @@ class RemoteRpcClient {
         ),
       );
     });
-    _pending[request.id] = _Pending(method, completer, timer);
+    _pending[request.id] = _Pending(method, completer, timer)..received = params is Map ? _measurements[params] : null;
     final Uint8List encoded;
     try {
       encoded = request.encode();
@@ -142,6 +154,7 @@ class RemoteRpcClient {
   }
 
   void _onMessage(Uint8List bytes) {
+    final decode = Stopwatch()..start();
     _sinceInbound.reset();
     final RemoteMessage message;
     try {
@@ -172,6 +185,7 @@ class RemoteRpcClient {
           _channel.enableLargeMessages();
         }
         pending.completer.complete(result);
+        pending.received?.call(bytes.length, decode.elapsedMicroseconds);
       case 'rpc.error':
         final RpcErrorPayload error;
         try {
@@ -188,7 +202,16 @@ class RemoteRpcClient {
         if (name == null || _events.isClosed) return;
         _eventDispatchDepth++;
         try {
-          _events.add(RemoteEvent(name, payload!['data'], seq: asInt(payload['seq'])));
+          _events.add(
+            RemoteEvent(
+              name,
+              payload!['data'],
+              seq: asInt(payload['seq']),
+              encodedBytes: bytes.length,
+              decodeUs: decode.elapsedMicroseconds,
+              inboundTiming: _channel.inboundTiming(bytes),
+            ),
+          );
         } finally {
           _eventDispatchDepth--;
           if (_eventDispatchDepth == 0 && _done.isCompleted) unawaited(_events.close());

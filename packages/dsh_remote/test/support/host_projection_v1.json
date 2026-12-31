@@ -1,0 +1,145 @@
+{
+  "capability": "remote.session.projection.reuse.v1",
+  "control": {
+    "request": {
+      "streamId": "control",
+      "endpoint": "session/control",
+      "payload": {
+        "args": {},
+        "projectionV1": {
+          "gzip": true
+        }
+      }
+    },
+    "response": {
+      "type": "baseline",
+      "value": {
+        "projections": {
+          "A": {
+            "asOfSeq": 7,
+            "values": {},
+            "projectionV1": {
+              "asOfSeq": 7,
+              "digest": "0ce8a2cce70d1ffec0fca2ecffceb69f618a31fe53439c5b262ca17f1ded23b5",
+              "gzipBase64": "H4sIAAAAAAAECu3SoQ2AQBAAwV6uDPp58QmgcOQFCYIWQNDCO0q6UAZ1kIxbvZk1ljqVsc4lhnjPK+89nyO3rn1ggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYYYIABBhhggAEGGGCAAQYY+LuBaB8CEp9p75MEAA==",
+              "rawBytes": 300015
+            }
+          }
+        },
+        "jobs": {},
+        "queues": {}
+      }
+    }
+  },
+  "follow": {
+    "request": {
+      "streamId": "follow",
+      "endpoint": "session/follow",
+      "payload": {
+        "args": {
+          "request": {
+            "address": {
+              "kind": "session",
+              "sessionId": "A"
+            },
+            "assistantStream": true,
+            "maxMessages": 500
+          }
+        },
+        "projectionV1": {
+          "gzip": true,
+          "known": {
+            "asOfSeq": 7,
+            "digest": "0ce8a2cce70d1ffec0fca2ecffceb69f618a31fe53439c5b262ca17f1ded23b5"
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "snapshot",
+      "header": {
+        "id": "A"
+      },
+      "cursor": 7,
+      "records": [],
+      "projectionV1": {
+        "asOfSeq": 7,
+        "digest": "0ce8a2cce70d1ffec0fca2ecffceb69f618a31fe53439c5b262ca17f1ded23b5",
+        "reuse": true
+      }
+    }
+  },
+  "changed": {
+    "request": {
+      "streamId": "changed",
+      "endpoint": "session/follow",
+      "payload": {
+        "args": {
+          "request": {
+            "address": {
+              "kind": "session",
+              "sessionId": "A"
+            },
+            "assistantStream": true,
+            "maxMessages": 500
+          }
+        },
+        "projectionV1": {
+          "gzip": true,
+          "known": {
+            "asOfSeq": 7,
+            "digest": "0ce8a2cce70d1ffec0fca2ecffceb69f618a31fe53439c5b262ca17f1ded23b5"
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "snapshot",
+      "header": {
+        "id": "A"
+      },
+      "cursor": 7,
+      "records": [],
+      "projections": {
+        "asOfSeq": 7,
+        "values": {
+          "timeline": "新值"
+        }
+      },
+      "projectionV1": {
+        "asOfSeq": 7,
+        "digest": "1f9391cd3ff4ce15aa1b8b10454de961074d2fcdeb4256b9bd054570d0031d6f"
+      }
+    }
+  },
+  "activation": {
+    "request": {
+      "streamId": "activation",
+      "endpoint": "session/follow",
+      "payload": {
+        "args": {
+          "request": {
+            "address": {
+              "kind": "session",
+              "sessionId": "A"
+            },
+            "activate": true,
+            "maxMessages": 1
+          }
+        },
+        "projectionV1": {
+          "activationOnly": true
+        }
+      }
+    },
+    "response": {
+      "type": "snapshot",
+      "header": {
+        "id": "A"
+      },
+      "projectionV1": {
+        "activationOnly": true
+      }
+    }
+  }
+}

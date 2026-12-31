@@ -16,6 +16,8 @@ import '../remote/relay/webrtc_peer.dart';
 import 'android_features.dart';
 import 'hosts_state.dart';
 
+String _newCacheGeneration() => List.generate(16, (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+
 @immutable
 class PairedComputer {
   const PairedComputer({
@@ -69,14 +71,20 @@ class PairedComputer {
   /// A fresh grant when the computer is paired again, even with the same key.
   final String? cacheGeneration;
 
-  PairedComputer copyWith({String? name, List<String>? addresses, String? relay, bool clearRelay = false}) =>
+  PairedComputer copyWith({
+    String? name,
+    List<String>? addresses,
+    String? relay,
+    bool clearRelay = false,
+    String? cacheGeneration,
+  }) =>
       PairedComputer(
         id: id,
         name: name ?? this.name,
         key: key,
         addresses: addresses ?? this.addresses,
         relay: clearRelay ? null : relay ?? this.relay,
-        cacheGeneration: cacheGeneration,
+        cacheGeneration: cacheGeneration ?? this.cacheGeneration,
       );
 
   GatewayTarget get target => GatewayTarget(key: key, addresses: addresses, relay: relay);
@@ -256,7 +264,6 @@ class ComputersController extends Notifier<ComputersState> {
       nextToken = null;
     }
     final relayOrTokenChanged = previous != null && (previous.relay != link.relay || nextToken != prevToken);
-    final random = Random.secure();
     final computer = PairedComputer(
       id: id,
       name: name.isEmpty ? (used ?? link.relay ?? id) : name,
@@ -267,7 +274,7 @@ class ComputersController extends Notifier<ComputersState> {
           if (each != used) each,
       ],
       relay: link.relay,
-      cacheGeneration: List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join(),
+      cacheGeneration: _newCacheGeneration(),
     );
     await _mutate(
       (computers) => [
@@ -355,11 +362,15 @@ class ComputersController extends Notifier<ComputersState> {
       effectiveNextToken = null;
     }
     final shouldBump = relayChanged || newToken != null || effectiveNextToken != prevToken;
+    final nextGeneration = shouldBump ? _newCacheGeneration() : existing.cacheGeneration;
 
     await _mutate(
       (computers) => [
         for (final each in computers)
-          if (each.id == id) each.copyWith(relay: nextRelay, clearRelay: clearRelay) else each,
+          if (each.id == id)
+            each.copyWith(relay: nextRelay, clearRelay: clearRelay, cacheGeneration: nextGeneration)
+          else
+            each,
       ],
       bumpRelayRevisionId: shouldBump ? id : null,
     );

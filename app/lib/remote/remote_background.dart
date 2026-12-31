@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../state/android_features.dart';
 import '../state/connection_state.dart';
 import '../state/hosts_state.dart';
+import '../state/session_list_reads.dart';
 import 'link_status.dart';
 
 const _channel = MethodChannel('io.github.ccch1mneyyy.dsh_app/remote_background');
@@ -103,7 +104,7 @@ final remoteBackgroundProvider = Provider.autoDispose<void>((ref) {
 
   Future<void> snapshot(DshClient expectedClient, MuxGeneration expected, Set<String> changes) async {
     try {
-      final sessions = await expectedClient.listSessions();
+      final sessions = await ref.read(sessionListReadsProvider).rows(expectedClient, ListConsumer.background);
       if (!ref.mounted ||
           !identical(boundClient, expectedClient) ||
           !identical(expectedClient.mux.generation, expected) ||

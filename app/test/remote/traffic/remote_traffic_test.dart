@@ -12,11 +12,18 @@
 //   (chat_state.dart) and takes them up again on return.
 import 'dart:async';
 
+import 'package:dsh_app/diagnostics/sync_diagnostics.dart';
+import 'package:dsh_app/pets/pet_signals.dart';
+import 'package:dsh_app/remote/remote_background.dart';
 import 'package:dsh_app/runtime/runtime_bridge.dart';
+import 'package:dsh_app/state/android_features.dart';
+import 'package:dsh_app/state/notify_state.dart' show chatAlertsProvider;
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/state/read_list_epoch.dart';
+import 'package:dsh_app/state/session_list_reads.dart';
 import 'package:dsh_app/state/notify_state.dart' show callChatProvider;
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
@@ -69,7 +76,7 @@ class _App {
 
 /// The app opened on the relay Host, its session list in the drawer and the
 /// long conversation `S0` on screen (restored as the last one).
-Future<_App> _open(WidgetTester tester) async {
+Future<_App> _open(WidgetTester tester, {bool androidStartup = false}) async {
   SharedPreferences.setMockInitialValues({
     'active_host': const HostRef.relay('mac', name: '家里的 Mac').encode(),
     'last_session_id': 'S0',
@@ -81,10 +88,23 @@ Future<_App> _open(WidgetTester tester) async {
   await tester.pumpWidget(
     goldenApp(
       brightness: Brightness.light,
-      home: const HomeShell(),
+      home: androidStartup
+          ? Consumer(
+              builder: (context, ref, _) {
+                ref.watch(remoteBackgroundProvider);
+                ref.watch(chatAlertsProvider);
+                ref.watch(petRunsProvider);
+                ref.read(syncDiagnosticsProvider).enabled = true;
+                return const HomeShell();
+              },
+            )
+          : const HomeShell(),
       overrides: [
+        if (androidStartup) operatingSystemProvider.overrideWithValue('android'),
         localRuntimeProvider.overrideWith(
-          () => FakeRuntime(const LocalRuntimeState(loaded: true, status: RuntimeStatus(phase: RuntimePhase.notInstalled))),
+          () => FakeRuntime(
+            const LocalRuntimeState(loaded: true, status: RuntimeStatus(phase: RuntimePhase.notInstalled)),
+          ),
         ),
         relayBackendProvider.overrideWithValue(backend),
         networkKicksProvider.overrideWithValue(kicks.stream),
@@ -100,6 +120,65 @@ ChatState _chat(WidgetTester tester, String id) =>
     ProviderScope.containerOf(tester.element(find.byType(HomeShell))).read(chatProvider(id));
 
 void main() {
+  testWidgets('Android remote startup shares the confirmed unfiltered list', (tester) async {
+    final app = await _open(tester, androidStartup: true);
+    final container = ProviderScope.containerOf(tester.element(find.byType(HomeShell)));
+    final calls = app.meter.count('call session/list');
+    final trace = container.read(syncDiagnosticsProvider).entries.where((e) => e['stage'] == 'list_consumer').toList();
+    final stages = container.read(syncDiagnosticsProvider).entries.map((e) => e['stage']).toList();
+    app.report('Android startup with four list consumers');
+    expect(container.read(sessionsProvider).requireValue, isNotEmpty);
+    await app.close();
+    expect(calls, 1);
+    expect(trace.map((e) => e['origin']), unorderedEquals(['drawer', 'alerts', 'runs', 'background']));
+    expect(trace.map((e) => e['request']).toSet(), hasLength(1));
+    expect(trace.where((e) => e['action'] == 'send'), hasLength(1));
+    expect(
+      stages,
+      containsAllInOrder([
+        'list_rpc_start',
+        'list_rpc_result',
+        'session_confirmed',
+        'session_follow_start',
+        'session_follow_snapshot',
+        'session_snapshot_applied',
+        'chat_usable_frame',
+      ]),
+    );
+  });
+
+  testWidgets('refresh, live events, credential changes and expiry fence off the startup response', (tester) async {
+    final app = await _open(tester);
+    final c = ProviderScope.containerOf(tester.element(find.byType(HomeShell)));
+    final client = app.backend.clients.single;
+    final reads = c.read(sessionListReadsProvider);
+    app.meter.reset();
+    Future<void> consume(ListConsumer source) async {
+      final result = reads.rows(client, source);
+      await tester.pump(const Duration(milliseconds: 10));
+      expect(await result, isNotEmpty);
+    }
+
+    await consume(ListConsumer.alerts);
+    await consume(ListConsumer.runs);
+    expect(app.meter.count('call session/list'), 1);
+    app.host.emit('api-session/status', ['S2', true]);
+    await tester.pump();
+    await consume(ListConsumer.background);
+    expect(app.meter.count('call session/list'), 2);
+    c.read(readListCredentialEpochProvider.notifier).advance();
+    await consume(ListConsumer.alerts);
+    expect(app.meter.count('call session/list'), 3);
+    await consume(ListConsumer.refresh);
+    expect(app.meter.count('call session/list'), 4);
+    await consume(ListConsumer.runs);
+    expect(app.meter.count('call session/list'), 5);
+    await tester.pump(const Duration(seconds: 1));
+    await consume(ListConsumer.background);
+    expect(app.meter.count('call session/list'), 6);
+    await app.close();
+  });
+
   testWidgets('open: the host, the session list and a long conversation', (tester) async {
     final app = await _open(tester);
     app.report('open host + session list + long chat');

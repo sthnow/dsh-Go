@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dsh_app/remote/cache/remote_data_cache.dart';
@@ -53,6 +54,14 @@ SessionLogEvent _prompt(int seq, String text) => _event(seq, 'user/message', {
   ],
   'source': {'kind': 'user', 'rpcId': 'rpc-$seq'},
 });
+
+class _HeldTitles extends RemoteDataCache {
+  _HeldTitles(Directory root) : super(enabled: true, root: () async => root);
+
+  final titles = Completer<List<SessionSummary>?>();
+  @override
+  Future<List<SessionSummary>?> readSessions(String hostKey) => titles.future;
+}
 
 /// A container with no Host connection at all: the cold start this phone sees
 /// with the network gone.
@@ -146,6 +155,20 @@ void main() {
     c.read(switchIdentityProvider.notifier).set(ReadListIdentity.of(['account-b']));
     await _settle(c);
     expect(c.read(chatProvider('shared')).items, isEmpty);
+  });
+
+  test('offline body is visible before the slow drawer title read completes', () async {
+    await cache.writeTranscript(hostKey, 's1', [_prompt(1, 'cached body')]);
+    final delayed = _HeldTitles(root);
+    final c = _offline(delayed);
+    addTearDown(c.dispose);
+    c.listen(chatProvider('s1'), (_, _) {});
+    await _settle(c);
+    expect(c.read(chatProvider('s1')).items, isNotEmpty);
+    expect(c.read(chatProvider('s1')).controlReady, isFalse);
+    delayed.titles.complete([_session('s1', title: 'Title later')]);
+    await c.pump();
+    expect(c.read(chatProvider('s1')).title, 'Title later');
   });
 
   test('a conversation opened while the Host is away shows the kept tail', () async {

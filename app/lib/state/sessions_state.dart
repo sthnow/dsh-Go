@@ -15,8 +15,13 @@ import 'agent_backend_state.dart' show agentBackendChoiceProvider;
 import 'connection_state.dart';
 import 'hosts_state.dart';
 import '../runtime/local_paths.dart';
+import '../diagnostics/sync_diagnostics.dart';
+
+import 'package:dsh_remote/dsh_remote.dart' show RemoteTunnelCarrier;
+
 import 'read_list_cache.dart';
 import 'read_list_identity.dart';
+import 'session_list_reads.dart';
 import 'reply_versions_state.dart';
 import 'settings_state.dart';
 import 'workspaces_state.dart';
@@ -310,7 +315,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
       _titlesLanded = null;
       unawaited(sub.cancel());
     });
-    return _buildRead = _load(r, conn.client, seq, identity);
+    return _buildRead = _load(r, conn.client, seq, identity, initial: true);
   }
 
   Future<List<SessionSummary>> _load(
@@ -319,6 +324,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     int seq,
     ReadListIdentity? identity, {
     SessionArchiveFilter? view,
+    bool initial = false,
   }) async {
     // A filtered read only updates a partition of this connection's full
     // inventory. The workspace stream owns the partition boundary.
@@ -339,16 +345,32 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     _listsOut++;
     try {
       if (filter == null) {
-        if (scope.isNotEmpty) {
-          final base = disk.enabled ? await disk.readSessionSnapshot(scope) : null;
-          if (!r.mounted || seq != _loadSeq) return const [];
-          nextSnapshot = await client.syncSessionList(base: base);
-          sessions = nextSnapshot.rows;
-        } else {
-          sessions = await client.listSessions();
-        }
+        final diagnostics = r.read(syncDiagnosticsProvider);
+        final confirmedAt = DateTime.now();
+        final live = await r
+            .read(sessionListReadsProvider)
+            .read(client, initial ? ListConsumer.drawer : ListConsumer.refresh);
+        sessions = live.rows;
+        if (scope.isNotEmpty) nextSnapshot = live;
+        diagnostics.record('session_list_confirm', {
+          'durationMs': DateTime.now().difference(confirmedAt).inMilliseconds,
+          'rows': sessions.length,
+          'delta': scope.isNotEmpty && client.supportsSessionListDelta,
+          'hasRevision': live.revision != null,
+        });
       } else {
+        r.read(sessionListReadsProvider).invalidate();
+        final diagnostics = r.read(syncDiagnosticsProvider);
+        final confirmedAt = DateTime.now();
         sessions = await client.listSessionsFor(filter);
+        diagnostics.record('session_list_confirm', {
+          'durationMs': DateTime.now().difference(confirmedAt).inMilliseconds,
+          'rows': sessions.length,
+          'delta': false,
+          'filtered': true,
+          'filter': filter.name,
+          'hasRevision': false,
+        });
       }
     } finally {
       if (r.mounted) _listsOut--;
@@ -589,6 +611,8 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
 
   Future<void> _readTitle(_TitleReads reads, SessionSummary row) async {
     final client = reads.client;
+    final diagnostics = reads.ref.read(syncDiagnosticsProvider);
+    final started = DateTime.now();
     SessionTitleRead? read;
     var failed = false;
     // The Host can't read titles this way: what [_titlesUnsupported] says
@@ -630,6 +654,12 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
       if (current != null && identical(current.client, client)) _nextTitles(current);
       return;
     }
+    diagnostics.record('session_title_read', {
+      'durationMs': DateTime.now().difference(started).inMilliseconds,
+      'ok': read != null,
+      'unsupported': unsupported,
+      'failed': failed,
+    });
     if (unsupported) _titlesUnsupported = client;
     if (failed) _titleFailed(row, reads.now());
     if (read != null) {
@@ -1124,7 +1154,7 @@ final pendingSessionFolderProvider = NotifierProvider<PendingSessionFolderContro
   PendingSessionFolderController.new,
 );
 
-typedef WarmSessionPreview = ({String id, ReadListIdentity owner, String scope});
+typedef WarmSessionPreview = ({String id, ReadListIdentity? owner, String scope});
 
 class WarmSessionPreviewController extends Notifier<WarmSessionPreview?> {
   @override
@@ -1144,7 +1174,9 @@ final warmSessionPreviewProvider = NotifierProvider<WarmSessionPreviewController
 ({String scope, bool preview}) sessionDisplayScope(Ref ref, String sessionId) {
   final pending = ref.watch(warmSessionPreviewProvider.select((p) => p?.id == sessionId ? p : null));
   final scope = ref.watch(remoteCacheScopeProvider);
-  final allowed = pending == null || pending.scope == scope && pending.owner == ref.watch(readListIdentityProvider);
+  final allowed =
+      pending == null ||
+      pending.scope == scope && (pending.owner == null || pending.owner == ref.watch(readListIdentityProvider));
   return (scope: allowed ? scope : '', preview: pending != null);
 }
 
@@ -1163,11 +1195,11 @@ class CurrentSessionController extends Notifier<String?> {
   /// from a share or a launcher shortcut on a cold start): that choice stands.
   bool _touched = false;
 
-  // Warm returns are independent of the single cold-start preference. Reuse
-  // the existing cache scope; this map never owns a client or a transcript.
+  // Never write a temporary empty screen as a deliberate new conversation.
   final _last = <HostRef, WarmSessionPreview>{};
   int? _returnRevision;
   void Function()? _stopReturn;
+  RemoteTunnelCarrier? _prioritizedCarrier;
 
   @override
   String? build() {
@@ -1176,10 +1208,23 @@ class CurrentSessionController extends Notifier<String?> {
     return null;
   }
 
-  void _cancelReturn() {
+  void _cancelReturn({bool following = false}) {
     _returnRevision = null;
     _stopReturn?.call();
     _stopReturn = null;
+    if (!following) {
+      _prioritizedCarrier?.abandonRestore();
+      _prioritizedCarrier = null;
+    }
+  }
+
+  /// Reserve before connection consumers can send optional reads. This does
+  /// not authorize the saved session; only the online list confirms it.
+  void prepareRestore(HostRef host, RemoteTunnelCarrier carrier) {
+    if (_returnRevision != _selectionRevision || !_last.containsKey(host)) return;
+    if (!identical(_prioritizedCarrier, carrier)) _prioritizedCarrier?.abandonRestore();
+    _prioritizedCarrier = carrier;
+    carrier.prioritizeRestore();
   }
 
   void forgetHosts(bool Function(HostRef host) gone) {
@@ -1192,9 +1237,6 @@ class CurrentSessionController extends Notifier<String?> {
     _touched = true;
     _cancelReturn();
     final revision = ++_selectionRevision;
-    // A cold restore or a notification can precede the first live connection.
-    final host = ref.read(activeHostProvider);
-    if (state != null && !_last.containsKey(host)) _remember(host, state);
     _preview(null);
     return revision;
   }
@@ -1202,8 +1244,10 @@ class CurrentSessionController extends Notifier<String?> {
   void enterHost(HostRef host, int revision) {
     if (_selectionRevision != revision || ref.read(activeHostProvider) != host) return;
     ref.read(pendingSessionFolderProvider.notifier).select(null);
-    unawaited(_persist(host, null));
-    if (!_last.containsKey(host)) return;
+    unawaited(_restoreHost(host, revision));
+  }
+
+  void _followReturn(int revision) {
     _returnRevision = revision;
     // These are temporary observers, not dependencies of currentSessionProvider.
     final listeners = [
@@ -1242,7 +1286,7 @@ class CurrentSessionController extends Notifier<String?> {
       if (isCacheAccessRejected(connection.error) ||
           readListConnection(connection, host)?.client.mux.state == DshConnectionState.unauthorized ||
           _sessionListAccessRejected(listError) ||
-          owner != null && owner != saved.owner ||
+          owner != null && saved.owner != null && owner != saved.owner ||
           scope.isNotEmpty && saved.scope.isNotEmpty && scope != saved.scope) {
         _forgetReturn(host);
         return;
@@ -1253,18 +1297,22 @@ class CurrentSessionController extends Notifier<String?> {
         return;
       }
       final live = r.read(readListLiveConnectionProvider);
+      final link = live?.client.carrier;
+      if (link is RemoteTunnelCarrier) prepareRestore(host, link);
       final cache = r.read(readListCacheProvider);
       final source = cache.origin(list.value);
-      if (owner != null &&
-          live != null &&
+      if (live != null &&
           !list.isLoading &&
           !list.hasError &&
           source != null &&
           source.confirmed &&
           identical(source.client, live.client) &&
           source.identity == owner) {
-        if (list.value!.any((s) => s.sessionId == saved.id)) {
-          select(saved.id);
+        final present = list.value!.any((s) => s.sessionId == saved.id);
+        r.read(syncDiagnosticsProvider).record('session_confirmed', {'present': present});
+        if (present) {
+          if (link is RemoteTunnelCarrier) link.restoreFollowing();
+          _select(saved.id, following: true);
         } else {
           _forgetReturn(host);
         }
@@ -1272,11 +1320,17 @@ class CurrentSessionController extends Notifier<String?> {
       }
       // A missing live source is not a deletion. Its old rows are never used
       // as validation, but the separately owned cache can still paint the chat.
-      _preview(
-        owner == saved.owner && scope.isNotEmpty && scope == saved.scope && r.read(remoteDataCacheProvider).enabled
-            ? saved
-            : null,
-      );
+      if (saved.scope.isEmpty && saved.owner == null && scope.isNotEmpty) {
+        // Upgrade the old host-only selection once its disk owner is known.
+        final bound = (id: saved.id, owner: owner, scope: scope);
+        _last[host] = bound;
+        unawaited(_persist(host, bound));
+      }
+      final target = _last[host]!;
+      final display = scope.isNotEmpty && scope == target.scope && r.read(remoteDataCacheProvider).enabled;
+      // Keep the page even without a local copy. An empty scope cannot read
+      // content, and the preview cannot subscribe or send until confirmed.
+      _preview((id: target.id, owner: owner, scope: display ? scope : ''));
     });
   }
 
@@ -1291,50 +1345,114 @@ class CurrentSessionController extends Notifier<String?> {
   void _forgetReturn(HostRef host) {
     _cancelReturn();
     _last.remove(host);
+    unawaited(_persist(host, null));
     _preview(null);
   }
 
   void _remember(HostRef host, String? id) {
-    _last.remove(host);
-    if (id == null || host.isLocal || host.isThisComputer || !ref.exists(activeConnectionProvider)) return;
-    if (ref.read(readListLiveConnectionProvider) == null) return;
-    final owner = ref.read(readListIdentityProvider);
-    if (owner != null) _last[host] = (id: id, owner: owner, scope: ref.read(remoteCacheScopeProvider));
+    if (id == null) {
+      _last.remove(host);
+      return;
+    }
+    final remote = !host.isLocal && !host.isThisComputer;
+    _last[host] = (
+      id: id,
+      owner: remote ? ref.read(readListIdentityProvider) : null,
+      scope: remote ? ref.read(remoteCacheScopeProvider) : '',
+    );
   }
 
-  /// Reopens the conversation that was open when the app was last closed.
+  static const _prefix = 'session_by_host.';
+
+  static Future<void> forgetSavedSessions(bool Function(HostRef) gone) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in prefs.getKeys().where((key) => key.startsWith(_prefix)).toList()) {
+        if (gone(_decodeHostSlot(key.substring(_prefix.length)))) await prefs.remove(key);
+      }
+      final raw = prefs.getString(_selectionKey);
+      if (raw != null) {
+        final saved = jsonDecode(raw);
+        if (saved is Map && gone(_decodeHost(saved['host']))) await prefs.remove(_selectionKey);
+      }
+    } on Object {
+      // Unreadable selections cannot authorize previews.
+    }
+  }
+
+  static HostRef _decodeHostSlot(String key) {
+    if (key.startsWith('{')) return HostRef.decode(key);
+    final split = key.indexOf(':');
+    if (split < 1) return HostRef.local;
+    return HostRef.decode(jsonEncode({'kind': key.substring(0, split), 'id': key.substring(split + 1)}));
+  }
+
+  static HostRef _decodeHost(Object? key) {
+    if (key is! String) return HostRef.local;
+    return _decodeHostSlot(key);
+  }
+
+  static String _slot(HostRef host) => '$_prefix${_hostKey(host)}';
+
+  static String _legacySlot(HostRef host) => '$_prefix${jsonEncode({'kind': host.kind.name, 'id': host.id})}';
+
+  /// Resolve the startup preference before looking up a host. A user switch
+  /// goes straight to the same lookup and supersedes this continuation.
   Future<void> _restore() async {
     final owner = ref;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!owner.mounted || _touched || state != null) return;
-      final raw = prefs.getString(_selectionKey);
-      final legacy = prefs.getString(_key);
-      if (raw == null && legacy == null) return;
-
+      final original = prefs.getString(ActiveHostController.prefsKey);
       await owner.read(activeHostProvider.notifier).ready;
       if (!owner.mounted || _touched || state != null) return;
-      final host = owner.read(activeHostProvider);
-      if (raw != null) {
-        final saved = jsonDecode(raw);
-        if (saved is! Map || saved['host'] != _hostKey(host)) return;
-        final id = saved['sessionId'];
-        if (id is String) state = id;
-      } else {
-        // Old IDs have no host binding. Keep their existing compatibility
-        // only when startup actually chose the saved host; a skipped remote
-        // must not turn its unbound ID into a local conversation.
-        if (HostRef.decode(prefs.getString(ActiveHostController.prefsKey)) == host) state = legacy;
-      }
+      await _restoreHost(owner.read(activeHostProvider), _selectionRevision, legacyHost: HostRef.decode(original));
     } catch (_) {
       // No preferences backend (tests) or unreadable store: start with a new chat.
     }
   }
 
-  void select(String? sessionId) {
+  Future<void> _restoreHost(HostRef host, int revision, {HostRef? legacyHost}) async {
+    final r = ref;
+    bool current() => r.mounted && revision == _selectionRevision && r.read(activeHostProvider) == host;
+    try {
+      if (!_last.containsKey(host)) {
+        final prefs = await SharedPreferences.getInstance();
+        if (!current()) return;
+        final raw =
+            prefs.getString(_slot(host)) ?? prefs.getString(_legacySlot(host)) ?? prefs.getString(_selectionKey);
+        if (raw != null) {
+          final saved = jsonDecode(raw);
+          if (saved is! Map || saved['host'] != _hostKey(host)) return;
+          final id = saved['sessionId'];
+          if (id is! String || id.isEmpty) return;
+          _last[host] = (id: id, owner: null, scope: saved['scope'] as String? ?? '');
+        } else if (legacyHost == host) {
+          final id = prefs.getString(_key);
+          if (id != null) _last[host] = (id: id, owner: null, scope: '');
+        }
+      }
+      if (!current() || !_last.containsKey(host)) return;
+      if (host.isLocal || host.isThisComputer) {
+        // Yield once so the host change can publish its cleared selection
+        // before restoring the destination host's remembered conversation.
+        await Future<void>.value();
+        if (!current()) return;
+        state = _last[host]!.id;
+      } else {
+        _followReturn(revision);
+      }
+    } on Object {
+      // A missing or damaged preference affects only this host.
+    }
+  }
+
+  void select(String? sessionId) => _select(sessionId);
+
+  void _select(String? sessionId, {bool following = false}) {
     final revision = ++_selectionRevision;
     _touched = true;
-    _cancelReturn();
+    _cancelReturn(following: following);
     final host = ref.read(activeHostProvider);
     _remember(host, sessionId);
     ref.read(pendingSessionFolderProvider.notifier).select(null);
@@ -1342,15 +1460,16 @@ class CurrentSessionController extends Notifier<String?> {
     if (_selectionRevision != revision) return;
     ref.read(warmSessionPreviewProvider.notifier).select(null);
     if (sessionId != null) unawaited(ref.read(replyVersionsProvider.notifier).select(host, sessionId));
-    unawaited(_persist(host, sessionId));
+    unawaited(_persist(host, _last[host]));
   }
 
-  Future<void> _persist(HostRef host, String? sessionId) async {
+  Future<void> _persist(HostRef host, WarmSessionPreview? choice) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      // One value owns both pieces, including an explicit new-chat choice.
-      // Its null ID also wins if removing a leftover legacy key fails.
-      await prefs.setString(_selectionKey, jsonEncode({'host': _hostKey(host), 'sessionId': sessionId}));
+      final key = _slot(host);
+      final value = jsonEncode({'host': _hostKey(host), 'sessionId': choice?.id, 'scope': choice?.scope});
+      if (prefs.getString(key) != value) await prefs.setString(key, value);
+      await prefs.remove(_legacySlot(host));
       await prefs.remove(_key);
     } catch (_) {}
   }

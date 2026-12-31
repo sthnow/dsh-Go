@@ -9,6 +9,7 @@
 import 'dart:async';
 
 import 'package:dsh_client/dsh_client.dart';
+import 'package:dsh_remote/dsh_remote.dart' show RemoteDshClient;
 import 'package:flutter/foundation.dart' show VoidCallback, visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -55,6 +56,7 @@ class SessionControlHub {
   /// panels still accept an independent HTTP response during a WS outage.
   Object get resetScope => _resetScope;
   SessionControlBaseline? _baseline;
+  Completer<void>? _initialControl;
   final Map<String, Map<String, SessionControlProjection>> _deltas = {};
   final Map<String, List<_ControlListener>> _bySession = {};
   // Includes late subscribers waiting for their baseline replay microtask.
@@ -130,6 +132,7 @@ class SessionControlHub {
   }
 
   void _clearCut() {
+    _finishInitialControl();
     _cutSeq++;
     _resetScope = Object();
     _baseline = null;
@@ -144,6 +147,11 @@ class SessionControlHub {
         scheduleMicrotask(() => Zone.current.handleUncaughtError(error, stack));
       }
     }
+  }
+
+  void _finishInitialControl() {
+    _initialControl?.complete();
+    _initialControl = null;
   }
 
   void _reconcileConnection() {
@@ -261,8 +269,31 @@ class SessionControlHub {
   /// Reads `session/projections` for [sessionId], sharing any in-flight call
   /// started under the same `(sessionId, lastReadyGenerationNumber, cutSeq)`.
   /// Set [fresh] to true for explicit pull-to-refresh calls.
-  Future<SessionProjections?> projections(String sessionId, {bool fresh = false}) {
+  Future<SessionProjections?> projections(String sessionId, {bool fresh = false, String? residentKey}) {
     if (fresh) return client.projections(sessionId);
+    final restore = client.remoteCarrier?.pendingRestore;
+    if (restore != null) return _seedAfterRestore(sessionId, restore, residentKey);
+    return _queryProjections(sessionId);
+  }
+
+  Future<SessionProjections?> _seedAfterRestore(String sessionId, Future<void> restore, String? residentKey) async {
+    final generation = client.mux.generation;
+    bool current() =>
+        !_disposed && identical(client.mux.generation, generation) && client.mux.state == DshConnectionState.connected;
+    await restore;
+    if (!current()) return null;
+    if (_baseline == null && _sub != null && !_authBlocked) {
+      // Control was held for the chat. Let its opening cut satisfy initial
+      // reads, but do not make cold sessions depend on the control stream.
+      await (_initialControl ??= Completer<void>()).future.timeout(const Duration(seconds: 2), onTimeout: () {});
+      if (!current()) return null;
+    }
+    final resident = _baseline?.projections[sessionId];
+    if (resident != null && (residentKey == null || resident.has(residentKey))) return resident;
+    return _queryProjections(sessionId);
+  }
+
+  Future<SessionProjections?> _queryProjections(String sessionId) {
     _reconcileConnection();
     final key = (sessionId, client.mux.lastReadyGenerationNumber, _cutSeq);
     final existing = _inFlight[key];
@@ -286,6 +317,7 @@ class SessionControlHub {
       case SessionControlBaseline():
         _cutSeq++;
         _baseline = update;
+        _finishInitialControl();
         _deltas.clear();
         final targets = [for (final list in _bySession.values) ...list];
         for (final entry in targets) {
@@ -310,6 +342,7 @@ class SessionControlHub {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _finishInitialControl();
     _cancelRetry();
     for (final entry in _listeners) {
       entry.active = false;

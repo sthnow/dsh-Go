@@ -8,6 +8,7 @@ class CompactNotice extends CommandNotice {
     String text, {
     super.done,
     super.success = false,
+    super.seq,
     this.neutral = false,
     this.action,
   }) : super(id: 'compact-$requestId', name: 'compact', text: text);
@@ -39,12 +40,8 @@ class _CompactAttempt {
     return state == 'accepted' && requestId.isNotEmpty && age >= 0 && age <= 120000;
   }
 
-  String encode() => jsonEncode({
-    'requestId': requestId,
-    'updatedAt': updatedAt,
-    'state': state,
-    'operationId': ?operationId,
-  });
+  String encode() =>
+      jsonEncode({'requestId': requestId, 'updatedAt': updatedAt, 'state': state, 'operationId': ?operationId});
 }
 
 /// Owned by one chat build. Disconnecting only stops observation; only the
@@ -267,18 +264,20 @@ class _RemoteCompaction {
         return finish(CompactNotice(id, text, done: true));
       }
       _shown = null;
-      publish(CompactNotice(
-        id,
-        appL10n.chatCommandCompactionUnconfirmed,
-        done: true,
-        neutral: true,
-        action: (
-          label: submitting ? appL10n.chatCommandCompactionResume : appL10n.chatCommandCompactionCheck,
-          invoke: () {
-            if (current()) unawaited(run());
-          },
+      publish(
+        CompactNotice(
+          id,
+          appL10n.chatCommandCompactionUnconfirmed,
+          done: true,
+          neutral: true,
+          action: (
+            label: submitting ? appL10n.chatCommandCompactionResume : appL10n.chatCommandCompactionCheck,
+            invoke: () {
+              if (current()) unawaited(run());
+            },
+          ),
         ),
-      ));
+      );
       if (error is RemoteRpcException && error.retryable && !session.isClosed && ++_failures < 3) {
         again(submitting ? Duration(milliseconds: 500 * _failures) : interval * _failures);
       }
